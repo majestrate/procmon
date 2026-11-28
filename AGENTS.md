@@ -46,9 +46,11 @@ db = "/var/lib/procmon/metrics.db"
 flush_interval = "30s"
 discover_interval = "2s"
 retain = "0"
+vacuum_interval = "0"
+vacuum_on_start = false
 ```
 
-`retain` of `0` keeps every row. A duration such as `168h` deletes older samples. When `retain` is omitted, the default is `168h`. The file installed with the package sets `0`.
+`retain` of `0` keeps every row. A duration such as `168h` deletes older samples. When `retain` is omitted, the default is `168h`. The file installed with the package sets `0`. `vacuum_interval` of `0` disables periodic `VACUUM`. A duration such as `24h` rewrites the database on that interval and returns pages freed by retention to the OS. When `vacuum_interval` is omitted, the default is `0`. `vacuum_on_start` rewrites the database once, after it is opened and before cgroup discovery or tracepoint attach. The default is false. A reload does not vacuum again.
 
 ```
 procmon -config /etc/procmon/procmon.toml

@@ -6,4 +6,9 @@ cgroup_root = "/sys/fs/cgroup"
 payload_prefix = "lxc.payload."
 # 0 keeps every row. A duration such as "168h" deletes older samples.
 retain = "0"
+# 0 disables vacuum. A duration such as "24h" rewrites the database and
+# returns pages freed by retention to the OS.
+vacuum_interval = "0"
+# Rewrite the database once, before cgroup discovery and tracepoint attach.
+vacuum_on_start = false
 debug = false

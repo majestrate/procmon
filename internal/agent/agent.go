@@ -32,6 +32,8 @@ type Agent struct {
 	dbPath        string
 	flushEvery    time.Duration
 	discoverEvery time.Duration
+	vacuumEvery   time.Duration
+	vacuumOnStart bool
 }
 
 type batch struct {
@@ -53,11 +55,16 @@ func (a *Agent) Run(ctx context.Context, cfg config.Settings, hup <-chan os.Sign
 	a.dbPath = cfg.DB
 	a.flushEvery = cfg.FlushInterval
 	a.discoverEvery = cfg.DiscoverInterval
+	a.vacuumEvery = cfg.VacuumInterval
+	a.vacuumOnStart = cfg.VacuumOnStart
 
 	flushTick := time.NewTicker(a.flushEvery)
 	defer flushTick.Stop()
 	scanTick := time.NewTicker(a.discoverEvery)
 	defer scanTick.Stop()
+	var vacuum intervalTicker
+	vacuum.Reset(a.vacuumEvery)
+	defer vacuum.Stop()
 
 	for {
 		select {
@@ -67,7 +74,7 @@ func (a *Agent) Run(ctx context.Context, cfg config.Settings, hup <-chan os.Sign
 			}
 			return nil
 		case <-hup:
-			a.reload(reload, flushTick, scanTick)
+			a.reload(reload, flushTick, scanTick, &vacuum)
 		case now := <-scanTick.C:
 			if err := a.reconcile(now); err != nil {
 				slog.Error("rescan failed", "err", err)
@@ -76,11 +83,17 @@ func (a *Agent) Run(ctx context.Context, cfg config.Settings, hup <-chan os.Sign
 			if err := a.Flush(now); err != nil {
 				slog.Error("flush failed", "err", err)
 			}
+		case <-vacuum.C:
+			if err := a.Store.Vacuum(); err != nil {
+				slog.Error("vacuum failed", "err", err)
+				continue
+			}
+			slog.Info("vacuumed database", "db", a.dbPath)
 		}
 	}
 }
 
-func (a *Agent) reload(load func() (config.Settings, error), flushTick, scanTick *time.Ticker) {
+func (a *Agent) reload(load func() (config.Settings, error), flushTick, scanTick *time.Ticker, vacuum *intervalTicker) {
 	next, err := load()
 	if err != nil {
 		slog.Error("config reload skipped", "err", err)
@@ -93,6 +106,7 @@ func (a *Agent) reload(load func() (config.Settings, error), flushTick, scanTick
 	setLogLevel(next.Debug)
 	flushTick.Reset(a.flushEvery)
 	scanTick.Reset(a.discoverEvery)
+	vacuum.Reset(a.vacuumEvery)
 	if err := a.reconcile(time.Now()); err != nil {
 		slog.Error("rescan failed", "err", err)
 	}
@@ -103,9 +117,40 @@ func (a *Agent) reload(load func() (config.Settings, error), flushTick, scanTick
 		"db", a.dbPath,
 		"flush_interval", a.flushEvery.String(),
 		"discover_interval", a.discoverEvery.String(),
+		"vacuum_interval", a.vacuumEvery.String(),
+		"vacuum_on_start", a.vacuumOnStart,
 		"retain", next.Retain.String(),
 		"payload_prefix", a.Discover.Prefix,
 	)
+}
+
+// intervalTicker is a time.Ticker that can be turned off. A nil C never fires,
+// which is how vacuum_interval 0 disables vacuum.
+type intervalTicker struct {
+	t *time.Ticker
+	C <-chan time.Time
+}
+
+func (v *intervalTicker) Reset(d time.Duration) {
+	if d <= 0 {
+		v.Stop()
+		return
+	}
+	if v.t == nil {
+		v.t = time.NewTicker(d)
+		v.C = v.t.C
+		return
+	}
+	v.t.Reset(d)
+}
+
+func (v *intervalTicker) Stop() {
+	if v.t == nil {
+		return
+	}
+	v.t.Stop()
+	v.t = nil
+	v.C = nil
 }
 
 // apply installs cfg. On error the previous configuration is still in effect.
@@ -141,6 +186,8 @@ func (a *Agent) apply(cfg config.Settings) error {
 	a.Discover.Prefix = cfg.PayloadPrefix
 	a.flushEvery = cfg.FlushInterval
 	a.discoverEvery = cfg.DiscoverInterval
+	a.vacuumEvery = cfg.VacuumInterval
+	a.vacuumOnStart = cfg.VacuumOnStart
 	return nil
 }
 

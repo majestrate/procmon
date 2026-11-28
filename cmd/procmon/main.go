@@ -56,16 +56,22 @@ func run(args []string) error {
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 
-	root, err := lxc.ResolveRoot(cfg.CgroupRoot)
-	if err != nil {
-		return err
-	}
-
 	db, err := store.Open(cfg.DB, cfg.Retain)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	if cfg.VacuumOnStart {
+		slog.Info("vacuuming database", "db", cfg.DB)
+		if err := db.Vacuum(); err != nil {
+			return err
+		}
+	}
+
+	root, err := lxc.ResolveRoot(cfg.CgroupRoot)
+	if err != nil {
+		return err
+	}
 
 	coll, err := bpf.Load()
 	if err != nil {
@@ -78,6 +84,8 @@ func run(args []string) error {
 		"cgroup_root", root,
 		"payload_prefix", cfg.PayloadPrefix,
 		"flush_interval", cfg.FlushInterval.String(),
+		"vacuum_interval", cfg.VacuumInterval.String(),
+		"vacuum_on_start", cfg.VacuumOnStart,
 		"retain", cfg.Retain.String(),
 	)
 

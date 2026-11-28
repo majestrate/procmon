@@ -23,6 +23,8 @@ type Settings struct {
 	CgroupRoot       string
 	PayloadPrefix    string
 	Retain           time.Duration
+	VacuumInterval   time.Duration
+	VacuumOnStart    bool
 	Debug            bool
 }
 
@@ -33,6 +35,8 @@ type fileConfig struct {
 	CgroupRoot       string       `toml:"cgroup_root"`
 	PayloadPrefix    string       `toml:"payload_prefix"`
 	Retain           tomlDuration `toml:"retain"`
+	VacuumInterval   tomlDuration `toml:"vacuum_interval"`
+	VacuumOnStart    bool         `toml:"vacuum_on_start"`
 	Debug            bool         `toml:"debug"`
 }
 
@@ -92,6 +96,8 @@ func (raw fileConfig) settings() (Settings, error) {
 		FlushInterval:    30 * time.Second,
 		DiscoverInterval: 2 * time.Second,
 		Retain:           7 * 24 * time.Hour,
+		VacuumInterval:   0,
+		VacuumOnStart:    raw.VacuumOnStart,
 		Debug:            raw.Debug,
 	}
 	if s.DB == "" {
@@ -112,11 +118,17 @@ func (raw fileConfig) settings() (Settings, error) {
 	if raw.Retain.set {
 		s.Retain = raw.Retain.d
 	}
+	if raw.VacuumInterval.set {
+		s.VacuumInterval = raw.VacuumInterval.d
+	}
 	if s.FlushInterval <= 0 || s.DiscoverInterval <= 0 {
 		return Settings{}, fmt.Errorf("flush_interval and discover_interval must be positive")
 	}
 	if s.Retain < 0 {
 		return Settings{}, fmt.Errorf("retain must be zero or positive")
+	}
+	if s.VacuumInterval < 0 {
+		return Settings{}, fmt.Errorf("vacuum_interval must be zero or positive")
 	}
 	return s, nil
 }

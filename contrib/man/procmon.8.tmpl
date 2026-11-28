@@ -59,7 +59,9 @@ and
 An unquoted
 .B 0
 is accepted for
-.BR retain .
+.B retain
+and
+.BR vacuum_interval .
 .TP
 .B db
 SQLite database path.
@@ -95,6 +97,22 @@ When the key is omitted the default is
 The file installed with the package sets
 .B 0
 so every row is kept.
+.TP
+.B vacuum_interval
+How often to rewrite the SQLite database so pages freed by retention are
+returned to the operating system.
+.B 0
+disables vacuum.
+When the key is omitted the default is
+.BR 0 .
+Vacuum holds the database until it finishes, so flushes wait for it.
+.TP
+.B vacuum_on_start
+When true, rewrite the database once it is open and before cgroup discovery
+or tracepoint attach.
+A failure stops the process.
+The default is false.
+Reloading the configuration does not vacuum again.
 .TP
 .B debug
 Log cgroup paths and cache details.

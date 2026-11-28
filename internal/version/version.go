@@ -4,4 +4,4 @@
 package version
 
 // Version is the project semver, without a Debian revision.
-const Version = "0.2.0"
+const Version = "0.3.0"

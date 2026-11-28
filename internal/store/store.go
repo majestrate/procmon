@@ -187,6 +187,13 @@ func (s *Store) SetRetain(retain time.Duration) {
 	s.retain = retain
 }
 
+// Vacuum rewrites the database so pages freed by retention are returned to
+// the OS. It holds the write lock until it finishes.
+func (s *Store) Vacuum() error {
+	_, err := s.db.Exec(`VACUUM`)
+	return err
+}
+
 // Close checkpoints the WAL and closes the database.
 func (s *Store) Close() error {
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
