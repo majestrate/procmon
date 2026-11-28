@@ -1,14 +1,14 @@
 module github.com/majestrate/procmon
 
-go 1.24.0
+go 1.25.0
 
 require (
 	github.com/cilium/ebpf v0.21.0
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/goreleaser/nfpm/v2 v2.43.1
 	github.com/pelletier/go-toml/v2 v2.2.4
-	golang.org/x/crypto v0.48.0
-	golang.org/x/sys v0.41.0
+	golang.org/x/crypto v0.52.0
+	golang.org/x/sys v0.45.0
 	modernc.org/sqlite v1.42.2
 )
 
@@ -51,7 +51,7 @@ require (
 	github.com/xanzy/ssh-agent v0.3.3 // indirect
 	gitlab.com/digitalxero/go-conventional-commit v1.0.7 // indirect
 	golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b // indirect
-	golang.org/x/net v0.49.0 // indirect
+	golang.org/x/net v0.54.0 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	modernc.org/libc v1.66.10 // indirect
