@@ -4,6 +4,8 @@
 # make generate builds the eBPF object.
 # go run ./cmd/build builds the binaries, renders the man page, and
 # writes the Debian package.
+# VERSION, when set, replaces internal/version.Version for that build.
+# CI dev packages use <version>-dev.g<git hash>.
 
 GOOS := linux
 GOARCH := amd64
@@ -25,7 +27,11 @@ generate:
 	go generate ./internal/bpf/
 
 build: generate
+ifdef VERSION
+	go run -ldflags "-X github.com/majestrate/procmon/internal/version.Version=$(VERSION)" ./cmd/build
+else
 	go run ./cmd/build
+endif
 
 deb: build
 

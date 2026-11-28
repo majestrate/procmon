@@ -37,7 +37,7 @@ make build            # generate, then go run ./cmd/build
 sudo make install
 ```
 
-The version is the const in internal/version/version.go. The man page source is the Go template `contrib/man/procmon.8.tmpl`. The daemon needs `CAP_BPF`, `CAP_PERFMON`, `CAP_SYS_ADMIN`, and permission to read cgroupfs. The systemd unit grants those to root. On a Debian kernel, `kernel.perf_event_paranoid` above 2 allows `perf_event_open` of a tracepoint for a process that holds `CAP_SYS_ADMIN`.
+The release version is the variable in `internal/version/version.go`. `make build VERSION=0.3.0-dev.g0123456789ab` replaces it for that build. CI branch builds set `<version>-dev.g<12-char git hash>` that way. Tag builds leave the variable alone. `.github/workflows/setup.yml` checks out the repo and installs Go, clang, and the eBPF headers. The unit-test, branch, and tag workflows call it. `.github/workflows/test.yml` runs the unit tests; the branch and tag package workflows call it and build only after it passes. Pull requests run the unit tests on their own. The man page source is the Go template `contrib/man/procmon.8.tmpl`. The daemon needs `CAP_BPF`, `CAP_PERFMON`, `CAP_SYS_ADMIN`, and permission to read cgroupfs. The systemd unit grants those to root. On a Debian kernel, `kernel.perf_event_paranoid` above 2 allows `perf_event_open` of a tracepoint for a process that holds `CAP_SYS_ADMIN`.
 
 Configuration is a TOML file, by default `/etc/procmon/procmon.toml`. An example is `contrib/procmon.toml`.
 

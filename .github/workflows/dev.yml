@@ -1,0 +1,36 @@
+# Build a dev Debian package for a branch push. Unit tests run first.
+# The version is the release version from internal/version/version.go
+# plus -dev.g and the git hash, so it sorts before the release package.
+
+name: Branch package
+
+on:
+  push:
+    branches:
+      - "**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    uses: ./.github/workflows/test.yml
+
+  deb:
+    name: Build dev deb
+    needs: unit-tests
+    uses: ./.github/workflows/setup.yml
+    with:
+      artifact: deb-dev
+      run: |
+        base=$(awk -F'"' '/^var Version = / { print $2; exit }' internal/version/version.go)
+        if [ -z "$base" ]; then
+          echo "could not read Version from internal/version/version.go" >&2
+          exit 1
+        fi
+        hash=$(git rev-parse --short=12 HEAD)
+        make build VERSION="${base}-dev.g${hash}"

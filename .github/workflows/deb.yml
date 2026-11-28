@@ -1,0 +1,27 @@
+# Build the Debian package when a tag is pushed and attach the .deb to
+# that tag's GitHub release. Unit tests run first. The package version
+# is the default in internal/version/version.go. Branch pushes use
+# dev.yml, which injects a dev version and the git hash.
+
+name: Debian package
+
+on:
+  push:
+    tags:
+      - "**"
+
+permissions:
+  contents: write
+
+jobs:
+  unit-tests:
+    uses: ./.github/workflows/test.yml
+
+  deb:
+    name: Build procmon deb
+    needs: unit-tests
+    uses: ./.github/workflows/setup.yml
+    with:
+      run: make build
+      artifact: deb
+      release: true

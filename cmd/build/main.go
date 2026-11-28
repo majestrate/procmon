@@ -256,7 +256,13 @@ func writeGzip(path string, data []byte) error {
 }
 
 func goBuild(env []string, output, pkg string) error {
-	return runCmd(env, "go", "build", "-trimpath", "-ldflags", "-s -w", "-o", output, pkg)
+	return runCmd(env, "go", "build", "-trimpath", "-ldflags", ldflags(), "-o", output, pkg)
+}
+
+// ldflags strips symbols and stamps the binaries with the same version
+// this process was built with.
+func ldflags() string {
+	return "-s -w -X github.com/majestrate/procmon/internal/version.Version=" + version.Version
 }
 
 func runCmd(env []string, name string, args ...string) error {

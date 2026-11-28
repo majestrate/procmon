@@ -1,0 +1,22 @@
+# Unit tests. Pull requests run this workflow directly. The branch and tag
+# package workflows call it and do not build unless it succeeds.
+
+name: Unit tests
+
+on:
+  workflow_call:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Unit tests
+    uses: ./.github/workflows/setup.yml
+    with:
+      run: make test

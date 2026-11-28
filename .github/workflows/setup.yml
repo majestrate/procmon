@@ -1,0 +1,68 @@
+# Checkout, Go, and the eBPF toolchain. Each pipeline calls this and
+# passes the commands to run once that setup is finished.
+
+name: Setup
+
+on:
+  workflow_call:
+    inputs:
+      run:
+        description: Shell commands to run after checkout and toolchain setup
+        required: true
+        type: string
+      artifact:
+        description: Upload dist/*.deb under this artifact name. Empty skips the upload.
+        required: false
+        type: string
+        default: ""
+      release:
+        description: Attach dist/*.deb to the GitHub release for the current tag
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  run:
+    name: Run
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install eBPF build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libbpf-dev linux-libc-dev make
+
+      - name: Run
+        env:
+          CI_RUN: ${{ inputs.run }}
+        run: bash -eo pipefail -c "$CI_RUN"
+
+      - name: Upload package
+        if: inputs.artifact != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+      - name: Attach package to the release
+        if: inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="Debian package built from ${GITHUB_SHA}."
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.deb --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.deb \
+              --title "$GITHUB_REF_NAME" \
+              --notes "$notes"
+          fi

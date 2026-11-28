@@ -6,8 +6,33 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/goreleaser/nfpm/v2/deb"
 	"github.com/majestrate/procmon/internal/version"
 )
+
+func TestLdflagsInjectsVersion(t *testing.T) {
+	got := ldflags()
+	want := "-s -w -X github.com/majestrate/procmon/internal/version.Version=" + version.Version
+	if got != want {
+		t.Fatalf("ldflags = %q, want %q", got, want)
+	}
+}
+
+func TestDevVersionSortsBeforeRelease(t *testing.T) {
+	prev := version.Version
+	version.Version = prev + "-dev.g0123456789ab"
+	t.Cleanup(func() { version.Version = prev })
+
+	info := packageInfo()
+	if info.Version != prev || info.Prerelease != "dev.g0123456789ab" || info.Release != release {
+		t.Fatalf("packaged version = %s prerelease %s release %s", info.Version, info.Prerelease, info.Release)
+	}
+	name := deb.Default.ConventionalFileName(info)
+	want := "procmon_" + prev + "~dev.g0123456789ab-" + release + "_amd64.deb"
+	if name != want {
+		t.Fatalf("deb name %s, want %s", name, want)
+	}
+}
 
 func TestDebianVersionKeepsRevisionSeparate(t *testing.T) {
 	if version.Version == "" || strings.Contains(version.Version, "-") {
