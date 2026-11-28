@@ -3,7 +3,7 @@ module github.com/majestrate/procmon
 go 1.25.0
 
 require (
-	github.com/cilium/ebpf v0.21.0
+	github.com/cilium/ebpf v0.22.0
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/goreleaser/nfpm/v2 v2.43.1
 	github.com/pelletier/go-toml/v2 v2.2.4
