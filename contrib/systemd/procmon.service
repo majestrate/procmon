@@ -1,0 +1,66 @@
+# procmon counts syscalls from processes inside LXC payload cgroups and
+# flushes the aggregates to SQLite. x86-64, cgroup v2, Debian Trixie.
+#
+# Docker is not monitored. Only directories named lxc.payload.<name> are.
+#
+#   sudo make install
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now procmon.service
+#
+#   sudo sqlite3 /var/lib/procmon/metrics.db \
+#     "SELECT container, syscall_name, SUM(calls) FROM syscall_stats
+#      GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;"
+
+[Unit]
+Description=LXC container syscall metrics
+Documentation=man:procmon(8)
+After=lxc.service
+Wants=lxc.service
+ConditionArchitecture=x86-64
+ConditionPathExists=/sys/fs/cgroup/cgroup.controllers
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/procmon \
+    --db /var/lib/procmon/metrics.db \
+    --flush-interval 30s \
+    --discover-interval 2s \
+    --retain 168h
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+User=root
+Group=root
+# CAP_BPF loads the program, CAP_PERFMON attaches tracepoints,
+# CAP_SYS_RESOURCE covers RLIMIT_MEMLOCK on kernels that still charge it.
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE
+LimitMEMLOCK=infinity
+
+StateDirectory=procmon
+StateDirectoryMode=0750
+UMask=0027
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectHostname=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

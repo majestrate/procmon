@@ -1,0 +1,9 @@
+- semver: "0.1.0-1"
+  date: "2026-11-28T17:11:17Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Initial package."

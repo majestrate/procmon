@@ -1,0 +1,239 @@
+//go:build linux && amd64
+
+// Package agent scans LXC payloads, drains the kernel aggregates, and writes them.
+package agent
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/majestrate/procmon/internal/bpf"
+	"github.com/majestrate/procmon/internal/lxc"
+	"github.com/majestrate/procmon/internal/store"
+	"github.com/majestrate/procmon/internal/syscalls"
+)
+
+// Agent ties cgroup discovery, the BPF collector, and SQLite together.
+type Agent struct {
+	Collector *bpf.Collector
+	Store     *store.Store
+	Discover  lxc.Discoverer
+
+	Known  map[uint64]lxc.Container
+	Epoch  uint32
+	Window time.Time
+
+	pending []batch
+}
+
+type batch struct {
+	start   time.Time
+	end     time.Time
+	samples []store.Sample
+	meta    store.FlushMeta
+}
+
+// Run attaches the tracepoints and flushes until ctx is cancelled.
+// hup forces a rescan and a flush. A cancelled context still attempts one
+// last flush and then returns nil.
+func (a *Agent) Run(ctx context.Context, flushEvery, discoverEvery time.Duration, hup <-chan os.Signal) error {
+	if err := a.start(); err != nil {
+		return err
+	}
+	defer a.Collector.Detach()
+
+	flushTick := time.NewTicker(flushEvery)
+	defer flushTick.Stop()
+	scanTick := time.NewTicker(discoverEvery)
+	defer scanTick.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			if err := a.Flush(time.Now()); err != nil {
+				slog.Error("final flush failed", "err", err)
+			}
+			return nil
+		case <-hup:
+			if err := a.reconcile(time.Now()); err != nil {
+				slog.Error("rescan failed", "err", err)
+			}
+			if err := a.Flush(time.Now()); err != nil {
+				slog.Error("flush failed", "err", err)
+			}
+		case now := <-scanTick.C:
+			if err := a.reconcile(now); err != nil {
+				slog.Error("rescan failed", "err", err)
+			}
+		case now := <-flushTick.C:
+			if err := a.Flush(now); err != nil {
+				slog.Error("flush failed", "err", err)
+			}
+		}
+	}
+}
+
+func (a *Agent) start() error {
+	found, err := a.Discover.Scan()
+	if err != nil {
+		return err
+	}
+	for id := range found {
+		if err := a.Collector.Watch(id); err != nil {
+			return err
+		}
+	}
+	a.Epoch = 1
+	if err := a.Collector.SetEpoch(a.Epoch); err != nil {
+		return err
+	}
+	if err := a.Collector.Attach(); err != nil {
+		return err
+	}
+	a.Known = found
+	a.Window = time.Now()
+	logContainers(found)
+	return nil
+}
+
+func (a *Agent) reconcile(now time.Time) error {
+	found, err := a.Discover.Scan()
+	if err != nil {
+		return err
+	}
+	added, removed, renamed := lxc.Changed(a.Known, found)
+	if len(added) == 0 && len(removed) == 0 && !renamed {
+		return nil
+	}
+	if len(added) == 0 && len(removed) == 0 {
+		a.Known = found
+		return nil
+	}
+	// Drain before the id set changes so a reused cgroup id cannot merge
+	// two containers into one aggregate key.
+	if err := a.Flush(now); err != nil {
+		return err
+	}
+	for _, id := range removed {
+		if err := a.Collector.Unwatch(id); err != nil {
+			return err
+		}
+	}
+	for _, id := range added {
+		if err := a.Collector.Watch(id); err != nil {
+			return err
+		}
+	}
+	a.Epoch++
+	if a.Epoch == 0 {
+		a.Epoch = 1
+	}
+	if err := a.Collector.SetEpoch(a.Epoch); err != nil {
+		return err
+	}
+	a.Known = found
+	slog.Info("lxc container set changed", "added", len(added), "removed", len(removed), "epoch", a.Epoch)
+	logContainers(found)
+	return nil
+}
+
+// Flush moves the in-kernel aggregates into SQLite.
+// A failed write stays queued and is retried on the next flush.
+func (a *Agent) Flush(now time.Time) error {
+	if err := a.writePending(); err != nil {
+		return err
+	}
+	if now.Before(a.Window) {
+		now = a.Window
+	}
+	metrics, err := a.Collector.Drain()
+	if err != nil {
+		return err
+	}
+	delta, err := a.Collector.CounterDelta()
+	if err != nil {
+		slog.Warn("reading bpf counters", "err", err)
+	}
+	samples := a.toSamples(metrics)
+	var calls, errors uint64
+	for _, sm := range samples {
+		calls += sm.Calls
+		errors += sm.Errors
+	}
+	a.pending = append(a.pending, batch{
+		start:   a.Window,
+		end:     now,
+		samples: samples,
+		meta: store.FlushMeta{
+			ContainerCount: len(a.Known),
+			Dropped:        delta.Dropped,
+			Walks:          delta.Walks,
+		},
+	})
+	a.Window = now
+	if err := a.writePending(); err != nil {
+		return err
+	}
+	slog.Info("flushed syscall aggregates",
+		"rows", len(samples),
+		"calls", calls,
+		"errors", errors,
+		"dropped", delta.Dropped,
+		"walks", delta.Walks,
+		"containers", len(a.Known),
+	)
+	return nil
+}
+
+func (a *Agent) writePending() error {
+	for len(a.pending) > 0 {
+		b := a.pending[0]
+		if err := a.Store.Write(b.start, b.end, b.samples, b.meta); err != nil {
+			return err
+		}
+		a.pending = a.pending[1:]
+	}
+	return nil
+}
+
+func (a *Agent) toSamples(metrics []bpf.Metric) []store.Sample {
+	out := make([]store.Sample, 0, len(metrics))
+	for _, m := range metrics {
+		if m.Calls == 0 && m.Errors == 0 && m.TotalNs == 0 {
+			continue
+		}
+		name := fmt.Sprintf("cgroup:%d", m.CgroupID)
+		if c, ok := a.Known[m.CgroupID]; ok {
+			name = c.Name
+		}
+		out = append(out, store.Sample{
+			Container:   name,
+			CgroupID:    m.CgroupID,
+			Comm:        m.Comm,
+			SyscallNr:   m.Syscall,
+			SyscallName: syscalls.Name(m.Syscall),
+			Calls:       m.Calls,
+			Errors:      m.Errors,
+			TotalNs:     m.TotalNs,
+		})
+	}
+	return out
+}
+
+func logContainers(found map[uint64]lxc.Container) {
+	if len(found) == 0 {
+		slog.Info("no lxc payload cgroups found")
+		return
+	}
+	names := make([]string, 0, len(found))
+	for _, c := range found {
+		names = append(names, c.Name)
+		slog.Debug("lxc payload", "name", c.Name, "cgroup_id", c.ID, "path", c.Path)
+	}
+	slices.Sort(names)
+	slog.Info("watching lxc containers", "count", len(names), "containers", names)
+}

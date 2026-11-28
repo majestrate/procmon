@@ -1,0 +1,120 @@
+.TH PROCMON 8 "28 November 2026" "procmon 0.1.0" "System Administration Utilities"
+.SH NAME
+procmon \- count system calls made by processes inside LXC containers
+.SH SYNOPSIS
+.B procmon
+[\fIOPTION\fR]...
+.SH DESCRIPTION
+.B procmon
+attaches an eBPF program to the raw syscall tracepoint and counts calls
+made by userland processes whose cgroup v2 ancestor is a directory named
+.BR lxc.payload. \fIname\fR.
+The innermost matching payload wins, so nested LXC is attributed to the
+inner container.
+Docker containers are omitted.
+.B lxc.monitor.*
+is the host-side monitor and is omitted.
+This build is x86-64.
+.PP
+Aggregates stay in a per-CPU kernel map keyed by container cgroup, process
+comm, and syscall number.
+Each flush moves that map into SQLite and starts a new window.
+.B calls
+is the number of entries,
+.B errors
+counts returns in [\-4095, \-1], and
+.B total_ns
+is the sum of time spent in the call.
+Times in the database are unix nanoseconds.
+.PP
+The daemon needs
+.BR CAP_BPF ,
+.BR CAP_PERFMON ,
+and permission to read cgroupfs.
+The systemd unit
+.B procmon.service
+grants those to root.
+.SH OPTIONS
+.TP
+.BI \-db \ path
+SQLite database path.
+The default is
+.BR /var/lib/procmon/metrics.db .
+.TP
+.BI \-flush-interval \ duration
+How often to write in-memory aggregates to SQLite.
+The default is
+.BR 30s .
+.TP
+.BI \-discover-interval \ duration
+How often to rescan for LXC payload cgroups.
+The default is
+.BR 2s .
+.TP
+.BI \-cgroup-root \ path
+cgroup v2 mountpoint.
+The default is
+.BR /sys/fs/cgroup .
+.TP
+.BI \-payload-prefix \ prefix
+Directory name prefix of an LXC payload cgroup.
+The default is
+.BR lxc.payload. .
+.TP
+.BI \-retain \ duration
+Delete samples whose window ended before now minus this duration.
+.B 0
+keeps every row.
+The default is
+.BR 168h .
+.TP
+.B \-debug
+Log cgroup paths and cache details.
+.PP
+GNU-style long options (\fB\-\-db\fR and so on) are accepted.
+Durations use Go's syntax, for example
+.BR 30s ,
+.BR 2m ,
+.BR 168h .
+.SH SIGNALS
+.TP
+.B SIGHUP
+Rescan payload cgroups and flush the current window.
+.TP
+.BR SIGINT ", " SIGTERM
+Flush the current window and exit.
+.SH FILES
+.TP
+.I /usr/lib/systemd/system/procmon.service
+systemd unit.
+.TP
+.I /var/lib/procmon/metrics.db
+Default SQLite database.
+Removed on package purge.
+.SH DATABASE
+.EX
+syscall_stats(window_start, window_end, container, cgroup_id, comm,
+              syscall_nr, syscall_name, calls, errors, total_ns)
+collector_flushes(window_start, window_end, container_count, row_count,
+                  calls, errors, dropped, walks)
+.EE
+.PP
+.B dropped
+counts aggregates that did not fit in the kernel map.
+.B walks
+counts cgroup-ancestor walks after a cache miss.
+.PP
+Totals for the last hour:
+.EX
+sqlite3 /var/lib/procmon/metrics.db \\
+  "SELECT container, syscall_name, SUM(calls) AS calls
+   FROM syscall_stats
+   WHERE window_end > (strftime('%s','now') \- 3600) * 1000000000
+   GROUP BY container, syscall_name
+   ORDER BY calls DESC;"
+.EE
+.SH SEE ALSO
+.BR systemd (1),
+.BR cgroups (7)
+.SH AUTHOR
+Jeff Becker <jeff@lokinet.io>
