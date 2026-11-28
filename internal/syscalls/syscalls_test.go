@@ -22,3 +22,35 @@ func TestName(t *testing.T) {
 		t.Fatalf("Name(100000) = %q", got)
 	}
 }
+
+func TestTable(t *testing.T) {
+	table := Table()
+	if len(table) == 0 || table[0].Nr != 0 || table[0].Name != "read" {
+		t.Fatalf("table start = %+v", table[:1])
+	}
+	var prev uint32
+	seen := map[uint32]string{}
+	for i, e := range table {
+		if e.Name == "" {
+			t.Fatalf("empty name at %d", i)
+		}
+		if i > 0 && e.Nr <= prev {
+			t.Fatalf("nr %d not after %d", e.Nr, prev)
+		}
+		prev = e.Nr
+		seen[e.Nr] = e.Name
+		if e.Name != Name(e.Nr) {
+			t.Fatalf("Table nr %d name %q, Name() = %q", e.Nr, e.Name, Name(e.Nr))
+		}
+	}
+	if seen[39] != "getpid" {
+		t.Fatalf("getpid = %q", seen[39])
+	}
+	if _, ok := seen[337]; ok {
+		t.Fatal("unassigned number 337 is in the table")
+	}
+	last := table[len(table)-1]
+	if last.Nr != 469 || last.Name != "file_setattr" {
+		t.Fatalf("table end = %+v", last)
+	}
+}

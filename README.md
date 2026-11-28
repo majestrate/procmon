@@ -1,5 +1,5 @@
 # procmon
 
-ebpf process monitor for LXC containers + OAUTH 2 gated REST api for introspection
+ebpf process monitor for auditing syscalls in LXC containers + OAUTH 2 gated REST api for introspection
 
 

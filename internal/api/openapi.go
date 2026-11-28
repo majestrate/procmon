@@ -2,7 +2,11 @@
 
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/majestrate/procmon/internal/version"
+)
 
 func (s *Server) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.openAPIDoc())
@@ -50,6 +54,22 @@ func (s *Server) openAPIDoc() map[string]any {
 				},
 			}),
 		},
+		s.oauth.Path("/v1/syscalls"): map[string]any{
+			"get": operation("listSyscalls", "x86-64 syscall numbers and names", nil, bearer, map[string]any{
+				"application/json": map[string]any{
+					"schema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"syscalls": map[string]any{
+								"type":  "array",
+								"items": map[string]any{"$ref": "#/components/schemas/Syscall"},
+							},
+						},
+						"required": []string{"syscalls"},
+					},
+				},
+			}),
+		},
 		s.oauth.Path("/v1/flushes"): map[string]any{
 			"get": operation("listFlushes", "Collector flush windows", flushParams, bearer, map[string]any{
 				"application/json": map[string]any{
@@ -71,8 +91,8 @@ func (s *Server) openAPIDoc() map[string]any {
 		"openapi": "3.0.3",
 		"info": map[string]any{
 			"title":   "procmon",
-			"version": "0.1.0",
-			"description": "Syscall statistics collected from LXC payload cgroups. " +
+			"version": version.Version,
+			"description": "Audit record of system calls monitored inside LXC payload cgroups. " +
 				"The process speaks plain HTTP on a unix socket and is its own OAuth 2.0 authorization server. " +
 				"A TLS terminator in front of that socket forwards the base URL path unchanged. " +
 				"Data routes require a bearer access token from the token endpoint using the client_credentials grant.",
@@ -106,6 +126,13 @@ func (s *Server) openAPIDoc() map[string]any {
 						"total_ns":     map[string]any{"type": "integer", "description": "sum of time spent in the call, nanoseconds"},
 					},
 				},
+				"Syscall": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"syscall_nr":   map[string]any{"type": "integer"},
+						"syscall_name": map[string]any{"type": "string"},
+					},
+				},
 				"Flush": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -125,19 +152,22 @@ func (s *Server) openAPIDoc() map[string]any {
 }
 
 func operation(id, summary string, params, security []any, content map[string]any) map[string]any {
-	return map[string]any{
+	op := map[string]any{
 		"operationId": id,
 		"summary":     summary,
-		"parameters":  params,
 		"security":    security,
 		"responses": map[string]any{
 			"200": map[string]any{
-				"description": "matching rows",
+				"description": summary,
 				"content":     content,
 			},
 			"401": map[string]any{"description": "missing or rejected bearer token"},
 		},
 	}
+	if len(params) > 0 {
+		op["parameters"] = params
+	}
+	return op
 }
 
 func param(name, in, description string, required bool) map[string]any {

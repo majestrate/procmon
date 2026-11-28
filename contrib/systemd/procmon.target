@@ -3,7 +3,7 @@
 #   sudo systemctl enable --now procmon.target
 
 [Unit]
-Description=LXC syscall metrics and HTTP API
+Description=LXC syscall audit monitoring and HTTP API
 Wants=procmon.service procmon-api.service
 After=procmon.service procmon-api.service
 

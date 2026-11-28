@@ -1,4 +1,4 @@
-# procmon counts syscalls from LXC payload cgroups and writes them to SQLite.
+# procmon monitors syscalls from LXC payload cgroups for audit purposes and writes them to SQLite.
 db = "/var/lib/procmon/metrics.db"
 flush_interval = "30s"
 discover_interval = "2s"

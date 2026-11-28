@@ -1,12 +1,12 @@
-.TH PROCMON 8 "28 November 2026" "procmon 0.1.0" "System Administration Utilities"
+.TH PROCMON 8 "28 November 2026" "procmon {{.Version}}" "System Administration Utilities"
 .SH NAME
-procmon \- count system calls made by processes inside LXC containers
+procmon \- monitor system calls made by processes inside LXC containers for audit purposes
 .SH SYNOPSIS
 .B procmon
 [\-config \fIpath\fR]
 .SH DESCRIPTION
 .B procmon
-attaches an eBPF program to the raw syscall tracepoint and counts calls
+attaches an eBPF program to the raw syscall tracepoint and monitors calls
 made by userland processes whose cgroup v2 ancestor is a directory named
 .BR lxc.payload. \fIname\fR.
 The innermost matching payload wins, so nested LXC is attributed to the

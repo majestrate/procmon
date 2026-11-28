@@ -13,6 +13,7 @@ import (
 
 	"github.com/majestrate/procmon/internal/oauth"
 	"github.com/majestrate/procmon/internal/store"
+	"github.com/majestrate/procmon/internal/version"
 )
 
 func TestAPIIssuesItsOwnTokens(t *testing.T) {
@@ -81,6 +82,9 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	if err := json.Unmarshal(spec.Body.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
+	if doc["info"].(map[string]any)["version"] != version.Version {
+		t.Fatalf("openapi version = %#v, want %s", doc["info"], version.Version)
+	}
 	comps := doc["components"].(map[string]any)
 	schemes := comps["securitySchemes"].(map[string]any)
 	flow := schemes["oauth2"].(map[string]any)["flows"].(map[string]any)["clientCredentials"].(map[string]any)
@@ -90,6 +94,13 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	paths := doc["paths"].(map[string]any)
 	if _, ok := paths["/stats/v1/syscall-stats"]; !ok {
 		t.Fatalf("openapi paths = %v", paths)
+	}
+	syscallOp := paths["/stats/v1/syscalls"].(map[string]any)["get"].(map[string]any)
+	if syscallOp["operationId"] != "listSyscalls" {
+		t.Fatalf("syscalls operation = %#v", syscallOp)
+	}
+	if sec, _ := syscallOp["security"].([]any); len(sec) != 1 {
+		t.Fatalf("syscalls security = %#v", syscallOp["security"])
 	}
 	servers := doc["servers"].([]any)
 	if servers[0].(map[string]any)["url"] != "https://procmon.example" {
@@ -141,6 +152,43 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	}
 	if len(body.SyscallStats) != 1 || body.SyscallStats[0].Calls != 4 || body.SyscallStats[0].Errors != 1 {
 		t.Fatalf("stats = %+v, want the window inside the last hour", body.SyscallStats)
+	}
+
+	noTable := httptest.NewRecorder()
+	h.ServeHTTP(noTable, httptest.NewRequest(http.MethodGet, "/stats/v1/syscalls", nil))
+	if noTable.Code != http.StatusUnauthorized {
+		t.Fatalf("syscalls missing token status = %d", noTable.Code)
+	}
+	tableReq := httptest.NewRequest(http.MethodGet, "/stats/v1/syscalls", nil)
+	tableReq.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	tableRec := httptest.NewRecorder()
+	h.ServeHTTP(tableRec, tableReq)
+	if tableRec.Code != http.StatusOK {
+		t.Fatalf("syscalls status = %d body %s", tableRec.Code, tableRec.Body.Bytes())
+	}
+	var table struct {
+		Syscalls []struct {
+			Nr   uint32 `json:"syscall_nr"`
+			Name string `json:"syscall_name"`
+		} `json:"syscalls"`
+	}
+	if err := json.Unmarshal(tableRec.Body.Bytes(), &table); err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Syscalls) == 0 || table.Syscalls[0].Nr != 0 || table.Syscalls[0].Name != "read" {
+		t.Fatalf("syscalls start = %+v", table.Syscalls[:1])
+	}
+	foundGetpid := false
+	for _, e := range table.Syscalls {
+		if e.Nr == 39 && e.Name == "getpid" {
+			foundGetpid = true
+		}
+		if e.Nr == 337 {
+			t.Fatal("unassigned number 337 is in the response")
+		}
+	}
+	if !foundGetpid {
+		t.Fatal("getpid missing from syscalls")
 	}
 }
 

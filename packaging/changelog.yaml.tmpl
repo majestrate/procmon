@@ -1,0 +1,22 @@
+# cmd/build renders this template. The first semver is the project
+# version and Debian revision. Older entries keep the version they
+# were released as.
+- semver: "{{.DebianVersion}}"
+  date: "2026-11-28T19:18:01Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Grant CAP_SYS_ADMIN so tracepoint attach works on Debian kernels."
+    - note: "Add authenticated GET /v1/syscalls for the x86-64 syscall table."
+- semver: "0.1.0-1"
+  date: "2026-11-28T17:11:17Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Initial package."

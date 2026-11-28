@@ -21,6 +21,7 @@ import (
 
 	"github.com/majestrate/procmon/internal/oauth"
 	"github.com/majestrate/procmon/internal/store"
+	"github.com/majestrate/procmon/internal/syscalls"
 )
 
 const (
@@ -58,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+s.oauth.Path("/openapi.json"), s.serveOpenAPI)
 	mux.Handle("GET "+s.oauth.Path("/v1/syscall-stats"), s.authed(http.HandlerFunc(s.serveStats)))
 	mux.Handle("GET "+s.oauth.Path("/v1/flushes"), s.authed(http.HandlerFunc(s.serveFlushes)))
+	mux.Handle("GET "+s.oauth.Path("/v1/syscalls"), s.authed(http.HandlerFunc(s.serveSyscalls)))
 	return mux
 }
 
@@ -122,6 +124,15 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, statsResponse{SyscallStats: out})
+}
+
+func (s *Server) serveSyscalls(w http.ResponseWriter, r *http.Request) {
+	table := syscalls.Table()
+	out := make([]syscallJSON, 0, len(table))
+	for _, e := range table {
+		out = append(out, syscallJSON{SyscallNr: e.Nr, SyscallName: e.Name})
+	}
+	writeJSON(w, http.StatusOK, syscallsResponse{Syscalls: out})
 }
 
 func (s *Server) serveFlushes(w http.ResponseWriter, r *http.Request) {
@@ -226,6 +237,15 @@ type statJSON struct {
 	Calls       uint64 `json:"calls"`
 	Errors      uint64 `json:"errors"`
 	TotalNs     uint64 `json:"total_ns"`
+}
+
+type syscallsResponse struct {
+	Syscalls []syscallJSON `json:"syscalls"`
+}
+
+type syscallJSON struct {
+	SyscallNr   uint32 `json:"syscall_nr"`
+	SyscallName string `json:"syscall_name"`
 }
 
 type flushesResponse struct {

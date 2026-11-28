@@ -1,5 +1,5 @@
-# procmon counts syscalls from processes inside LXC payload cgroups and
-# flushes the aggregates to SQLite. x86-64, cgroup v2, Debian Trixie.
+# procmon monitors syscalls from processes inside LXC payload cgroups for
+# audit purposes and flushes the aggregates to SQLite. x86-64, cgroup v2, Debian Trixie.
 #
 # Docker is not monitored. Only directories named lxc.payload.<name> are.
 #
@@ -12,7 +12,7 @@
 #      GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;"
 
 [Unit]
-Description=LXC container syscall metrics
+Description=Monitor LXC container syscalls for audit purposes
 Documentation=man:procmon(8)
 PartOf=procmon.target
 After=lxc.service

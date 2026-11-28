@@ -1,7 +1,7 @@
 //go:build linux && amd64
 
-// procmon counts system calls from processes inside LXC containers and
-// periodically writes the totals to SQLite.
+// procmon monitors system calls from processes inside LXC containers for
+// audit purposes and periodically writes the totals to SQLite.
 package main
 
 import (

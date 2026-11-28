@@ -1,6 +1,6 @@
 # procmon
 
-procmon counts system calls made by processes inside LXC containers and writes the totals to SQLite.
+procmon monitors system calls made by processes inside LXC containers for audit purposes and writes the totals to SQLite.
 
 The eBPF program attaches to the raw syscall tracepoint, which fires for userland entries. A task is counted when a cgroup v2 ancestor is a directory named `lxc.payload.<name>` (LXC's payload cgroup). The innermost matching payload wins, so nested LXC is attributed to the inner container. Docker containers are omitted. `lxc.monitor.*` holds the host-side monitor and is omitted. This build is x86-64 and expects Debian Trixie with cgroup v2.
 
@@ -31,16 +31,13 @@ sqlite3 /var/lib/procmon/metrics.db \
 Build (Debian Trixie packages: golang-go, clang, libbpf-dev, linux-libc-dev):
 
 ```
-go generate ./internal/bpf/
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o procmon ./cmd/procmon
-```
-
-The daemon needs `CAP_BPF`, `CAP_PERFMON`, `CAP_SYS_ADMIN`, and permission to read cgroupfs. The systemd unit grants those to root. On a Debian kernel, `kernel.perf_event_paranoid` above 2 allows `perf_event_open` of a tracepoint for a process that holds `CAP_SYS_ADMIN`.
-
-```
+make generate
+go run ./cmd/build    # bin/procmon, bin/procmon-api, and dist/procmon_<version>-1_amd64.deb
+make build            # generate, then go run ./cmd/build
 sudo make install
-make deb    # dist/procmon_0.1.0-1_amd64.deb, requires nfpm
 ```
+
+The version is the const in internal/version/version.go. The man page source is the Go template `contrib/man/procmon.8.tmpl`. The daemon needs `CAP_BPF`, `CAP_PERFMON`, `CAP_SYS_ADMIN`, and permission to read cgroupfs. The systemd unit grants those to root. On a Debian kernel, `kernel.perf_event_paranoid` above 2 allows `perf_event_open` of a tracepoint for a process that holds `CAP_SYS_ADMIN`.
 
 Configuration is a TOML file, by default `/etc/procmon/procmon.toml`. An example is `contrib/procmon.toml`.
 
@@ -75,7 +72,7 @@ token_ttl = "1h"
 
 `listen_group` is the TLS terminator's group, so it can connect to the socket. On first start the process writes an RSA signing key beside the metrics database, mode `0600`. OAuth client ids and secret hashes live in `clients_db`, a SQLite database used only by this process. The secret is printed once, when the client is added. The database keeps an Argon2i hash of it, with a random salt. With an empty client database every token request fails until a client is added. Removing a client rejects that client's outstanding tokens.
 
-With that `base_url`, the token endpoint is `POST /procmon/oauth/token` and the discovery document is `GET /.well-known/oauth-authorization-server/procmon`. `GET /procmon/openapi.json` and `GET /procmon/oauth/jwks` are unauthenticated. Data routes require the bearer token from the `client_credentials` grant.
+With that `base_url`, the token endpoint is `POST /procmon/oauth/token` and the discovery document is `GET /.well-known/oauth-authorization-server/procmon`. `GET /procmon/openapi.json` and `GET /procmon/oauth/jwks` are unauthenticated. Data routes require the bearer token from the `client_credentials` grant. `GET /procmon/v1/syscalls` returns the assigned x86-64 syscall numbers and names. Numbers the ABI never assigned are omitted.
 
 The process has to be able to read the metrics database directory and the client database directory. SQLite's WAL mode uses files next to each database.
 
@@ -98,6 +95,9 @@ curl -u procmon:"$CLIENT_SECRET" \
 
 curl -H "Authorization: Bearer $TOKEN" \
   'https://procmon.example/procmon/v1/syscall-stats?since=1h&container=ygg'
+
+curl -H "Authorization: Bearer $TOKEN" \
+  https://procmon.example/procmon/v1/syscalls
 
 curl https://procmon.example/procmon/openapi.json
 curl https://procmon.example/.well-known/oauth-authorization-server/procmon
