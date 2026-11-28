@@ -2,6 +2,10 @@
 # proxies to that socket. This process does not terminate TLS.
 # /run/procmon is created by tmpfiles.d/procmon.conf.
 #
+# SIGHUP rereads the TOML file and applies it. A read or validation error
+# leaves the running configuration unchanged. SIGINT and SIGTERM close the
+# socket and exit.
+#
 #   sudo systemctl enable --now procmon.target
 #   sudo procmon-api -config /etc/procmon/api.toml client add procmon
 
@@ -15,6 +19,8 @@ ConditionPathExists=/etc/procmon/api.toml
 [Service]
 Type=simple
 ExecStart=/usr/sbin/procmon-api -config /etc/procmon/api.toml
+# SIGHUP rereads api.toml and applies it. An invalid file is ignored.
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=15s

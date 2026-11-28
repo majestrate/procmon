@@ -6,20 +6,15 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/majestrate/procmon/internal/api"
 	"github.com/majestrate/procmon/internal/oauth"
-	"github.com/majestrate/procmon/internal/store"
 )
 
 const usage = "Usage: procmon-api [-config path] [client add [id] | client remove <id> | client list]"
@@ -59,7 +54,7 @@ func run(args []string) error {
 	if fs.NArg() > 0 {
 		return runClient(cfg, fs.Args())
 	}
-	return serve(cfg)
+	return serve(cfg, *configPath)
 }
 
 func runClient(cfg api.Settings, args []string) error {
@@ -106,83 +101,5 @@ func runClient(cfg api.Settings, args []string) error {
 		return nil
 	default:
 		return fmt.Errorf("%s", usage)
-	}
-}
-
-func serve(cfg api.Settings) error {
-	db, err := store.OpenReadOnly(cfg.DB)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-
-	clients, err := oauth.OpenClients(cfg.ClientsDB)
-	if err != nil {
-		return err
-	}
-	defer clients.Close()
-
-	key, keyCreated, err := oauth.LoadOrCreateKey(cfg.SigningKey)
-	if err != nil {
-		return err
-	}
-	if keyCreated {
-		slog.Info("wrote oauth signing key", "path", cfg.SigningKey)
-	}
-	provider, err := oauth.New(oauth.Config{
-		BaseURL:  cfg.BaseURL,
-		Clients:  clients,
-		Key:      key,
-		TokenTTL: cfg.TokenTTL,
-	})
-	if err != nil {
-		return err
-	}
-	srv, err := api.New(db, provider)
-	if err != nil {
-		return err
-	}
-
-	ln, err := api.ListenUnix(cfg.Listen, cfg.ListenMode)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(cfg.Listen)
-	defer ln.Close()
-	if cfg.ListenGroup != "" {
-		if err := api.SetSocketGroup(cfg.Listen, cfg.ListenGroup); err != nil {
-			return err
-		}
-	}
-
-	httpSrv := &http.Server{
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-	}
-	slog.Info("procmon-api listening",
-		"socket", cfg.Listen,
-		"db", cfg.DB,
-		"clients_db", cfg.ClientsDB,
-		"base_url", cfg.BaseURL,
-	)
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- httpSrv.Serve(ln)
-	}()
-	select {
-	case <-ctx.Done():
-		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return httpSrv.Shutdown(shut)
-	case err := <-errCh:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
 	}
 }

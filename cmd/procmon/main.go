@@ -92,5 +92,7 @@ func run(args []string) error {
 		Store:     db,
 		Discover:  lxc.Discoverer{Root: root, Prefix: cfg.PayloadPrefix},
 	}
-	return app.Run(ctx, cfg.FlushInterval, cfg.DiscoverInterval, hup)
+	return app.Run(ctx, cfg, hup, func() (config.Settings, error) {
+		return config.LoadConfig(*configPath)
+	})
 }

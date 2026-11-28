@@ -1,0 +1,353 @@
+//go:build linux && amd64
+
+package main
+
+import (
+	"context"
+	"crypto/rsa"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/majestrate/procmon/internal/api"
+	"github.com/majestrate/procmon/internal/oauth"
+	"github.com/majestrate/procmon/internal/store"
+)
+
+// serverState is the running API. A failed reload leaves it unchanged.
+type serverState struct {
+	cfg     api.Settings
+	db      *store.Reader
+	clients *oauth.Clients
+	key     *rsa.PrivateKey
+
+	httpSrv *http.Server
+	handler *swapHandler
+	ln      net.Listener
+
+	mu      sync.Mutex
+	current net.Listener
+	errCh   chan error
+}
+
+type swapHandler struct {
+	mu sync.RWMutex
+	h  http.Handler
+}
+
+func (s *swapHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	h := s.h
+	s.mu.RUnlock()
+	h.ServeHTTP(w, r)
+}
+
+func (s *swapHandler) swap(h http.Handler) {
+	s.mu.Lock()
+	s.h = h
+	s.mu.Unlock()
+}
+
+func serve(cfg api.Settings, configPath string) error {
+	st, err := newState(cfg)
+	if err != nil {
+		return err
+	}
+	defer st.close()
+	slog.Info("procmon-api listening",
+		"socket", cfg.Listen,
+		"db", cfg.DB,
+		"clients_db", cfg.ClientsDB,
+		"base_url", cfg.BaseURL,
+	)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
+	st.errCh = make(chan error, 1)
+	st.serveListener(st.ln)
+
+	for {
+		select {
+		case <-ctx.Done():
+			shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := st.httpSrv.Shutdown(shut)
+			cancel()
+			return err
+		case <-hup:
+			st.reload(configPath)
+		case err := <-st.errCh:
+			if errors.Is(err, http.ErrServerClosed) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+func newState(cfg api.Settings) (*serverState, error) {
+	db, err := store.OpenReadOnly(cfg.DB)
+	if err != nil {
+		return nil, err
+	}
+	clients, err := oauth.OpenClients(cfg.ClientsDB)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	key, keyCreated, err := oauth.LoadOrCreateKey(cfg.SigningKey)
+	if err != nil {
+		clients.Close()
+		db.Close()
+		return nil, err
+	}
+	if keyCreated {
+		slog.Info("wrote oauth signing key", "path", cfg.SigningKey)
+	}
+	handler, err := newHandler(cfg, db, clients, key)
+	if err != nil {
+		clients.Close()
+		db.Close()
+		return nil, err
+	}
+	ln, err := listen(cfg)
+	if err != nil {
+		clients.Close()
+		db.Close()
+		return nil, err
+	}
+	swap := &swapHandler{h: handler}
+	st := &serverState{
+		cfg:     cfg,
+		db:      db,
+		clients: clients,
+		key:     key,
+		handler: swap,
+		ln:      ln,
+		current: ln,
+		httpSrv: &http.Server{
+			Handler:           swap,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      30 * time.Second,
+		},
+	}
+	return st, nil
+}
+
+func (st *serverState) close() {
+	if st.ln != nil {
+		st.ln.Close()
+		_ = os.Remove(st.cfg.Listen)
+	}
+	if st.clients != nil {
+		st.clients.Close()
+	}
+	if st.db != nil {
+		st.db.Close()
+	}
+}
+
+func (st *serverState) reload(path string) {
+	next, err := api.LoadConfig(path)
+	if err != nil {
+		slog.Error("config reload skipped", "err", err)
+		return
+	}
+	if err := st.apply(next); err != nil {
+		slog.Error("config reload skipped", "err", err)
+		return
+	}
+	slog.Info("reloaded configuration",
+		"listen", st.cfg.Listen,
+		"db", st.cfg.DB,
+		"clients_db", st.cfg.ClientsDB,
+		"base_url", st.cfg.BaseURL,
+		"token_ttl", st.cfg.TokenTTL.String(),
+	)
+}
+
+// apply installs next. On error the previous configuration is still in effect.
+func (st *serverState) apply(next api.Settings) error {
+	var openedDB *store.Reader
+	var openedClients *oauth.Clients
+	key := st.key
+	discard := func() {
+		if openedClients != nil {
+			openedClients.Close()
+		}
+		if openedDB != nil {
+			openedDB.Close()
+		}
+	}
+	if next.DB != st.cfg.DB {
+		db, err := store.OpenReadOnly(next.DB)
+		if err != nil {
+			return err
+		}
+		openedDB = db
+	}
+	if next.ClientsDB != st.cfg.ClientsDB {
+		clients, err := oauth.OpenClients(next.ClientsDB)
+		if err != nil {
+			discard()
+			return err
+		}
+		openedClients = clients
+	}
+	if next.SigningKey != st.cfg.SigningKey {
+		loaded, _, err := oauth.LoadOrCreateKey(next.SigningKey)
+		if err != nil {
+			discard()
+			return err
+		}
+		key = loaded
+	}
+	db := st.db
+	if openedDB != nil {
+		db = openedDB
+	}
+	clients := st.clients
+	if openedClients != nil {
+		clients = openedClients
+	}
+	handler, err := newHandler(next, db, clients, key)
+	if err != nil {
+		discard()
+		return err
+	}
+
+	var fresh net.Listener
+	if next.Listen != st.cfg.Listen {
+		ln, err := listen(next)
+		if err != nil {
+			discard()
+			return err
+		}
+		fresh = ln
+	} else if err := restageSocket(st.cfg, next); err != nil {
+		discard()
+		return err
+	}
+
+	setLogLevel(next.Debug)
+	st.handler.swap(handler)
+	if openedDB != nil {
+		old := st.db
+		st.db = openedDB
+		old.Close()
+	}
+	if openedClients != nil {
+		old := st.clients
+		st.clients = openedClients
+		old.Close()
+	}
+	oldListen := st.cfg.Listen
+	st.key = key
+	st.cfg = next
+	if fresh != nil {
+		old := st.ln
+		st.mu.Lock()
+		st.current = fresh
+		st.ln = fresh
+		st.mu.Unlock()
+		st.serveListener(fresh)
+		old.Close()
+		if oldListen != next.Listen {
+			_ = os.Remove(oldListen)
+		}
+	}
+	return nil
+}
+
+func (st *serverState) serveListener(ln net.Listener) {
+	go func() {
+		err := st.httpSrv.Serve(ln)
+		st.mu.Lock()
+		current := st.current
+		st.mu.Unlock()
+		if ln != current || err == nil || st.errCh == nil {
+			return
+		}
+		st.errCh <- err
+	}()
+}
+
+func newHandler(cfg api.Settings, db *store.Reader, clients *oauth.Clients, key *rsa.PrivateKey) (http.Handler, error) {
+	provider, err := oauth.New(oauth.Config{
+		BaseURL:  cfg.BaseURL,
+		Clients:  clients,
+		Key:      key,
+		TokenTTL: cfg.TokenTTL,
+	})
+	if err != nil {
+		return nil, err
+	}
+	srv, err := api.New(db, provider)
+	if err != nil {
+		return nil, err
+	}
+	return srv.Handler(), nil
+}
+
+func listen(cfg api.Settings) (net.Listener, error) {
+	ln, err := api.ListenUnix(cfg.Listen, cfg.ListenMode)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.ListenGroup == "" {
+		return ln, nil
+	}
+	if err := api.SetSocketGroup(cfg.Listen, cfg.ListenGroup); err != nil {
+		ln.Close()
+		_ = os.Remove(cfg.Listen)
+		return nil, err
+	}
+	return ln, nil
+}
+
+// restageSocket applies mode and group changes to the socket already in use.
+// A failure restores the previous mode and group.
+func restageSocket(prev, next api.Settings) error {
+	if next.ListenMode == prev.ListenMode && next.ListenGroup == prev.ListenGroup {
+		return nil
+	}
+	if next.ListenMode != prev.ListenMode {
+		if err := os.Chmod(next.Listen, next.ListenMode); err != nil {
+			return err
+		}
+	}
+	if next.ListenGroup != prev.ListenGroup {
+		if err := setSocketGroup(next.Listen, next.ListenGroup); err != nil {
+			if next.ListenMode != prev.ListenMode {
+				_ = os.Chmod(next.Listen, prev.ListenMode)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func setSocketGroup(path, group string) error {
+	if group == "" {
+		return os.Chown(path, 0, 0)
+	}
+	return api.SetSocketGroup(path, group)
+}
+
+func setLogLevel(debug bool) {
+	level := slog.LevelInfo
+	if debug {
+		level = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/majestrate/procmon/internal/bpf"
+	"github.com/majestrate/procmon/internal/config"
 	"github.com/majestrate/procmon/internal/lxc"
 	"github.com/majestrate/procmon/internal/store"
 	"github.com/majestrate/procmon/internal/syscalls"
@@ -27,7 +28,10 @@ type Agent struct {
 	Epoch  uint32
 	Window time.Time
 
-	pending []batch
+	pending       []batch
+	dbPath        string
+	flushEvery    time.Duration
+	discoverEvery time.Duration
 }
 
 type batch struct {
@@ -38,17 +42,21 @@ type batch struct {
 }
 
 // Run attaches the tracepoints and flushes until ctx is cancelled.
-// hup forces a rescan and a flush. A cancelled context still attempts one
+// hup rereads configuration through reload. A reload error leaves the
+// running configuration unchanged. A cancelled context still attempts one
 // last flush and then returns nil.
-func (a *Agent) Run(ctx context.Context, flushEvery, discoverEvery time.Duration, hup <-chan os.Signal) error {
+func (a *Agent) Run(ctx context.Context, cfg config.Settings, hup <-chan os.Signal, reload func() (config.Settings, error)) error {
 	if err := a.start(); err != nil {
 		return err
 	}
 	defer a.Collector.Detach()
+	a.dbPath = cfg.DB
+	a.flushEvery = cfg.FlushInterval
+	a.discoverEvery = cfg.DiscoverInterval
 
-	flushTick := time.NewTicker(flushEvery)
+	flushTick := time.NewTicker(a.flushEvery)
 	defer flushTick.Stop()
-	scanTick := time.NewTicker(discoverEvery)
+	scanTick := time.NewTicker(a.discoverEvery)
 	defer scanTick.Stop()
 
 	for {
@@ -59,12 +67,7 @@ func (a *Agent) Run(ctx context.Context, flushEvery, discoverEvery time.Duration
 			}
 			return nil
 		case <-hup:
-			if err := a.reconcile(time.Now()); err != nil {
-				slog.Error("rescan failed", "err", err)
-			}
-			if err := a.Flush(time.Now()); err != nil {
-				slog.Error("flush failed", "err", err)
-			}
+			a.reload(reload, flushTick, scanTick)
 		case now := <-scanTick.C:
 			if err := a.reconcile(now); err != nil {
 				slog.Error("rescan failed", "err", err)
@@ -75,6 +78,78 @@ func (a *Agent) Run(ctx context.Context, flushEvery, discoverEvery time.Duration
 			}
 		}
 	}
+}
+
+func (a *Agent) reload(load func() (config.Settings, error), flushTick, scanTick *time.Ticker) {
+	next, err := load()
+	if err != nil {
+		slog.Error("config reload skipped", "err", err)
+		return
+	}
+	if err := a.apply(next); err != nil {
+		slog.Error("config reload skipped", "err", err)
+		return
+	}
+	setLogLevel(next.Debug)
+	flushTick.Reset(a.flushEvery)
+	scanTick.Reset(a.discoverEvery)
+	if err := a.reconcile(time.Now()); err != nil {
+		slog.Error("rescan failed", "err", err)
+	}
+	if err := a.Flush(time.Now()); err != nil {
+		slog.Error("flush failed", "err", err)
+	}
+	slog.Info("reloaded configuration",
+		"db", a.dbPath,
+		"flush_interval", a.flushEvery.String(),
+		"discover_interval", a.discoverEvery.String(),
+		"retain", next.Retain.String(),
+		"payload_prefix", a.Discover.Prefix,
+	)
+}
+
+// apply installs cfg. On error the previous configuration is still in effect.
+func (a *Agent) apply(cfg config.Settings) error {
+	var opened *store.Store
+	if cfg.DB != a.dbPath {
+		s, err := store.Open(cfg.DB, cfg.Retain)
+		if err != nil {
+			return err
+		}
+		opened = s
+	}
+	root, err := lxc.ResolveRoot(cfg.CgroupRoot)
+	if err != nil {
+		if opened != nil {
+			_ = opened.Close()
+		}
+		return err
+	}
+	if opened != nil {
+		if err := a.Flush(time.Now()); err != nil {
+			_ = opened.Close()
+			return err
+		}
+		old := a.Store
+		a.Store = opened
+		a.dbPath = cfg.DB
+		_ = old.Close()
+	} else {
+		a.Store.SetRetain(cfg.Retain)
+	}
+	a.Discover.Root = root
+	a.Discover.Prefix = cfg.PayloadPrefix
+	a.flushEvery = cfg.FlushInterval
+	a.discoverEvery = cfg.DiscoverInterval
+	return nil
+}
+
+func setLogLevel(debug bool) {
+	level := slog.LevelInfo
+	if debug {
+		level = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 }
 
 func (a *Agent) start() error {

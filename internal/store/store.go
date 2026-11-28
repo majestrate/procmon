@@ -181,6 +181,12 @@ INSERT INTO collector_flushes (
 	return tx.Commit()
 }
 
+// SetRetain changes how long flushed rows are kept. Zero keeps every row.
+// The next successful write applies it.
+func (s *Store) SetRetain(retain time.Duration) {
+	s.retain = retain
+}
+
 // Close checkpoints the WAL and closes the database.
 func (s *Store) Close() error {
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)

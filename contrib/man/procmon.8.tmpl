@@ -102,7 +102,11 @@ The default is false.
 .SH SIGNALS
 .TP
 .B SIGHUP
-Rescan payload cgroups and flush the current window.
+Reread the configuration file and apply it.
+If the file cannot be read or the configuration is invalid, the running
+configuration is left unchanged.
+After a successful reload, payload cgroups are rescanned and the current
+window is flushed.
 .TP
 .BR SIGINT ", " SIGTERM
 Flush the current window and exit.
