@@ -4,7 +4,7 @@ go 1.24.0
 
 require (
 	github.com/cilium/ebpf v0.21.0
-	github.com/go-jose/go-jose/v4 v4.1.3
+	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/goreleaser/nfpm/v2 v2.43.1
 	github.com/pelletier/go-toml/v2 v2.2.4
 	golang.org/x/crypto v0.48.0
