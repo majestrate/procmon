@@ -20,11 +20,15 @@ all: build
 generate:
 	go generate ./internal/bpf/
 
-build:
+build: generate
 	go build -trimpath -ldflags '$(LDFLAGS)' -o bin/procmon ./cmd/procmon
 
 test:
 	go test ./...
+
+clean:
+	rm -fv internal/bpf/monitor_x86_bpfel.o
+	go clean ./...
 
 install: build
 	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(UNITDIR) $(DESTDIR)$(MANDIR)

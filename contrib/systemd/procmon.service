@@ -25,7 +25,7 @@ ExecStart=/usr/sbin/procmon \
     --db /var/lib/procmon/metrics.db \
     --flush-interval 30s \
     --discover-interval 2s \
-    --retain 168h
+    --retain 0
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
