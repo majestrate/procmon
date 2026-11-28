@@ -1,0 +1,16 @@
+# Public https URL of this API, as reached through the TLS terminator.
+# A path is the URL prefix. The terminator forwards that path unchanged.
+base_url = "https://procmon.example/procmon"
+
+listen = "/run/procmon/api.sock"
+listen_mode = "0660"
+listen_group = "www-data"
+
+db = "/var/lib/procmon/metrics.db"
+# OAuth client ids and secret hashes. Separate from the metrics database.
+# procmon-api -config /etc/procmon/api.toml client add procmon
+clients_db = "/var/lib/procmon/oauth.db"
+# signing_key defaults to oauth-signing.pem beside db.
+token_ttl = "1h"
+
+debug = false

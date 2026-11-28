@@ -3,7 +3,7 @@
 procmon \- count system calls made by processes inside LXC containers
 .SH SYNOPSIS
 .B procmon
-[\fIOPTION\fR]...
+[\-config \fIpath\fR]
 .SH DESCRIPTION
 .B procmon
 attaches an eBPF program to the raw syscall tracepoint and counts calls
@@ -36,46 +36,62 @@ The systemd unit
 grants those to root.
 .SH OPTIONS
 .TP
-.BI \-db \ path
+.BI \-config \ path
+TOML configuration file.
+The default is
+.BR /etc/procmon/procmon.toml .
+.SH CONFIGURATION
+The file is TOML.
+Omitted keys use the defaults below.
+Unknown keys are rejected.
+Durations use Go's syntax, for example
+.BR 30s ,
+.BR 2m ,
+and
+.BR 168h .
+An unquoted
+.B 0
+is accepted for
+.BR retain .
+.TP
+.B db
 SQLite database path.
 The default is
 .BR /var/lib/procmon/metrics.db .
 .TP
-.BI \-flush-interval \ duration
+.B flush_interval
 How often to write in-memory aggregates to SQLite.
 The default is
 .BR 30s .
 .TP
-.BI \-discover-interval \ duration
+.B discover_interval
 How often to rescan for LXC payload cgroups.
 The default is
 .BR 2s .
 .TP
-.BI \-cgroup-root \ path
+.B cgroup_root
 cgroup v2 mountpoint.
 The default is
 .BR /sys/fs/cgroup .
 .TP
-.BI \-payload-prefix \ prefix
+.B payload_prefix
 Directory name prefix of an LXC payload cgroup.
 The default is
 .BR lxc.payload. .
 .TP
-.BI \-retain \ duration
+.B retain
 Delete samples whose window ended before now minus this duration.
 .B 0
 keeps every row.
-The default is
+When the key is omitted the default is
 .BR 168h .
+The file installed with the package sets
+.B 0
+so every row is kept.
 .TP
-.B \-debug
+.B debug
 Log cgroup paths and cache details.
-.PP
-GNU-style long options (\fB\-\-db\fR and so on) are accepted.
-Durations use Go's syntax, for example
-.BR 30s ,
-.BR 2m ,
-.BR 168h .
+The default is false.
 .SH SIGNALS
 .TP
 .B SIGHUP
@@ -84,6 +100,9 @@ Rescan payload cgroups and flush the current window.
 .BR SIGINT ", " SIGTERM
 Flush the current window and exit.
 .SH FILES
+.TP
+.I /etc/procmon/procmon.toml
+Configuration file.
 .TP
 .I /usr/lib/systemd/system/procmon.service
 systemd unit.

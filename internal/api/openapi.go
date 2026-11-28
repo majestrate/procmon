@@ -1,0 +1,151 @@
+//go:build linux && amd64
+
+package api
+
+import "net/http"
+
+func (s *Server) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.openAPIDoc())
+}
+
+func (s *Server) openAPIDoc() map[string]any {
+	bearer := []any{map[string]any{"oauth2": []any{}}}
+	statsParams := []any{
+		param("container", "query", "LXC payload name", false),
+		param("comm", "query", "process comm, at most 16 bytes", false),
+		param("syscall", "query", "syscall name, such as read", false),
+		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
+		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
+		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
+	}
+	flushParams := []any{
+		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
+		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
+		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
+	}
+	paths := map[string]any{
+		s.oauth.Path("/openapi.json"): map[string]any{
+			"get": map[string]any{
+				"operationId": "getOpenAPI",
+				"summary":     "OpenAPI document for this API",
+				"security":    []any{},
+				"responses": map[string]any{
+					"200": map[string]any{"description": "this document"},
+				},
+			},
+		},
+		s.oauth.Path("/v1/syscall-stats"): map[string]any{
+			"get": operation("listSyscallStats", "Aggregated syscall counts", statsParams, bearer, map[string]any{
+				"application/json": map[string]any{
+					"schema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"syscall_stats": map[string]any{
+								"type":  "array",
+								"items": map[string]any{"$ref": "#/components/schemas/SyscallStat"},
+							},
+						},
+						"required": []string{"syscall_stats"},
+					},
+				},
+			}),
+		},
+		s.oauth.Path("/v1/flushes"): map[string]any{
+			"get": operation("listFlushes", "Collector flush windows", flushParams, bearer, map[string]any{
+				"application/json": map[string]any{
+					"schema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"flushes": map[string]any{
+								"type":  "array",
+								"items": map[string]any{"$ref": "#/components/schemas/Flush"},
+							},
+						},
+						"required": []string{"flushes"},
+					},
+				},
+			}),
+		},
+	}
+	return map[string]any{
+		"openapi": "3.0.3",
+		"info": map[string]any{
+			"title":   "procmon",
+			"version": "0.1.0",
+			"description": "Syscall statistics collected from LXC payload cgroups. " +
+				"The process speaks plain HTTP on a unix socket and is its own OAuth 2.0 authorization server. " +
+				"A TLS terminator in front of that socket forwards the base URL path unchanged. " +
+				"Data routes require a bearer access token from the token endpoint using the client_credentials grant.",
+		},
+		"servers": []any{map[string]any{"url": s.oauth.Origin()}},
+		"paths":   paths,
+		"components": map[string]any{
+			"securitySchemes": map[string]any{
+				"oauth2": map[string]any{
+					"type":        "oauth2",
+					"description": "Client credentials grant. Send the access token as Authorization: Bearer.",
+					"flows": map[string]any{
+						"clientCredentials": map[string]any{
+							"tokenUrl": s.oauth.TokenURL(),
+							"scopes":   map[string]any{},
+						},
+					},
+				},
+			},
+			"schemas": map[string]any{
+				"SyscallStat": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"container":    map[string]any{"type": "string"},
+						"cgroup_id":    map[string]any{"type": "integer"},
+						"comm":         map[string]any{"type": "string"},
+						"syscall_nr":   map[string]any{"type": "integer"},
+						"syscall_name": map[string]any{"type": "string"},
+						"calls":        map[string]any{"type": "integer"},
+						"errors":       map[string]any{"type": "integer"},
+						"total_ns":     map[string]any{"type": "integer", "description": "sum of time spent in the call, nanoseconds"},
+					},
+				},
+				"Flush": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"window_start":    map[string]any{"type": "string", "format": "date-time"},
+						"window_end":      map[string]any{"type": "string", "format": "date-time"},
+						"container_count": map[string]any{"type": "integer"},
+						"row_count":       map[string]any{"type": "integer"},
+						"calls":           map[string]any{"type": "integer"},
+						"errors":          map[string]any{"type": "integer"},
+						"dropped":         map[string]any{"type": "integer"},
+						"walks":           map[string]any{"type": "integer"},
+					},
+				},
+			},
+		},
+	}
+}
+
+func operation(id, summary string, params, security []any, content map[string]any) map[string]any {
+	return map[string]any{
+		"operationId": id,
+		"summary":     summary,
+		"parameters":  params,
+		"security":    security,
+		"responses": map[string]any{
+			"200": map[string]any{
+				"description": "matching rows",
+				"content":     content,
+			},
+			"401": map[string]any{"description": "missing or rejected bearer token"},
+		},
+	}
+}
+
+func param(name, in, description string, required bool) map[string]any {
+	return map[string]any{
+		"name":        name,
+		"in":          in,
+		"description": description,
+		"required":    required,
+		"schema":      map[string]any{"type": "string"},
+	}
+}

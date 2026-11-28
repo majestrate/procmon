@@ -12,7 +12,7 @@ version: "0.1.0"
 release: "1"
 section: admin
 priority: optional
-maintainer: Jeff Becker <jeff@lokinet.io>
+maintainer: Jeff Becker <jeff@llarp.net>
 license: AGPL-3.0-only
 mtime: 2026-11-28T17:11:17Z
 changelog: packaging/changelog.yaml
@@ -29,6 +29,10 @@ description: |
   Counts stay in a per-CPU kernel map until each flush writes them to
   SQLite. The default database is /var/lib/procmon/metrics.db.
 
+  procmon-api serves that database over HTTP on the unix socket
+  /run/procmon/api.sock. A TLS terminator proxies to the socket.
+  procmon.target starts the collector and the API.
+
 depends:
   - systemd
 recommends:
@@ -41,8 +45,34 @@ contents:
     dst: /usr/sbin/procmon
     file_info:
       mode: 0755
+  - src: bin/procmon-api
+    dst: /usr/sbin/procmon-api
+    file_info:
+      mode: 0755
   - src: contrib/systemd/procmon.service
     dst: /usr/lib/systemd/system/procmon.service
+    file_info:
+      mode: 0644
+  - src: contrib/systemd/procmon-api.service
+    dst: /usr/lib/systemd/system/procmon-api.service
+    file_info:
+      mode: 0644
+  - src: contrib/systemd/procmon.target
+    dst: /usr/lib/systemd/system/procmon.target
+    file_info:
+      mode: 0644
+  - src: contrib/tmpfiles.d/procmon.conf
+    dst: /usr/lib/tmpfiles.d/procmon.conf
+    file_info:
+      mode: 0644
+  - src: contrib/procmon.toml
+    dst: /etc/procmon/procmon.toml
+    type: config
+    file_info:
+      mode: 0644
+  - src: contrib/procmon-api.toml
+    dst: /etc/procmon/api.toml
+    type: config
     file_info:
       mode: 0644
   - src: packaging/copyright

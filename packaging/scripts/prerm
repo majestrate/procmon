@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-# Stop only on removal. An upgrade restarts the new binary from postinst.
+# Stop only on removal. An upgrade restarts the new binaries from postinst.
 if [ -z "${DPKG_ROOT:-}" ] && [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-	deb-systemd-invoke stop procmon.service >/dev/null || true
+	deb-systemd-invoke stop procmon-api.service procmon.service procmon.target >/dev/null || true
 fi

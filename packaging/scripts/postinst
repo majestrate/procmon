@@ -1,15 +1,23 @@
 #!/bin/sh
 set -e
 
+units="procmon.service procmon-api.service procmon.target"
+
+enable_unit() {
+	deb-systemd-helper unmask "$1" >/dev/null || true
+	if deb-systemd-helper --quiet was-enabled "$1"; then
+		deb-systemd-helper enable "$1" >/dev/null || true
+	else
+		deb-systemd-helper update-state "$1" >/dev/null || true
+	fi
+}
+
 # Enable on first install. A unit the admin disabled stays disabled.
 if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-deconfigure ] || [ "$1" = abort-remove ]; then
 	if [ -x /usr/bin/deb-systemd-helper ]; then
-		deb-systemd-helper unmask procmon.service >/dev/null || true
-		if deb-systemd-helper --quiet was-enabled procmon.service; then
-			deb-systemd-helper enable procmon.service >/dev/null || true
-		else
-			deb-systemd-helper update-state procmon.service >/dev/null || true
-		fi
+		for unit in $units; do
+			enable_unit "$unit"
+		done
 	fi
 	if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
 		systemctl --system daemon-reload >/dev/null || true
@@ -18,6 +26,9 @@ if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-deconfigur
 		else
 			action=start
 		fi
-		deb-systemd-invoke "$action" procmon.service >/dev/null || true
+		deb-systemd-invoke "$action" procmon.target >/dev/null || true
+	fi
+	if [ "$1" = configure ] && [ -z "${DPKG_ROOT:-}" ] && [ -x /usr/bin/systemd-tmpfiles ]; then
+		systemd-tmpfiles --create /usr/lib/tmpfiles.d/procmon.conf >/dev/null || true
 	fi
 fi

@@ -3,7 +3,6 @@
 package store
 
 import (
-	"flag"
 	"testing"
 	"time"
 )
@@ -73,17 +72,8 @@ func TestWriteAndRetain(t *testing.T) {
 }
 
 func TestRetainZeroKeepsEveryRow(t *testing.T) {
-	fs := flag.NewFlagSet("procmon", flag.ContinueOnError)
-	retain := fs.Duration("retain", 7*24*time.Hour, "delete samples older than this; 0 keeps every row")
-	if err := fs.Parse([]string{"-retain", "0"}); err != nil {
-		t.Fatal(err)
-	}
-	if *retain != 0 {
-		t.Fatalf("-retain 0 = %v, want 0", *retain)
-	}
-
 	path := t.TempDir() + "/metrics.db"
-	s, err := Open(path, *retain)
+	s, err := Open(path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

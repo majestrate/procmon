@@ -5,7 +5,7 @@
 #
 #   sudo make install
 #   sudo systemctl daemon-reload
-#   sudo systemctl enable --now procmon.service
+#   sudo systemctl enable --now procmon.target
 #
 #   sudo sqlite3 /var/lib/procmon/metrics.db \
 #     "SELECT container, syscall_name, SUM(calls) FROM syscall_stats
@@ -14,6 +14,7 @@
 [Unit]
 Description=LXC container syscall metrics
 Documentation=man:procmon(8)
+PartOf=procmon.target
 After=lxc.service
 Wants=lxc.service
 ConditionArchitecture=x86-64
@@ -21,11 +22,7 @@ ConditionPathExists=/sys/fs/cgroup/cgroup.controllers
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/procmon \
-    --db /var/lib/procmon/metrics.db \
-    --flush-interval 30s \
-    --discover-interval 2s \
-    --retain 0
+ExecStart=/usr/sbin/procmon -config /etc/procmon/procmon.toml
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
@@ -63,4 +60,4 @@ LockPersonality=true
 SystemCallArchitectures=native
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=procmon.target

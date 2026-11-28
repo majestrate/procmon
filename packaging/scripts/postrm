@@ -1,16 +1,25 @@
 #!/bin/sh
 set -e
 
+units="procmon.service procmon-api.service procmon.target"
+
 if [ "$1" = remove ] && [ -x /usr/bin/deb-systemd-helper ]; then
-	deb-systemd-helper mask procmon.service >/dev/null || true
+	for unit in $units; do
+		deb-systemd-helper mask "$unit" >/dev/null || true
+	done
 fi
 
 if [ "$1" = purge ]; then
 	if [ -x /usr/bin/deb-systemd-helper ]; then
-		deb-systemd-helper purge procmon.service >/dev/null || true
-		deb-systemd-helper unmask procmon.service >/dev/null || true
+		for unit in $units; do
+			deb-systemd-helper purge "$unit" >/dev/null || true
+			deb-systemd-helper unmask "$unit" >/dev/null || true
+		done
 	fi
 	rm -rf /var/lib/procmon
+	if [ -z "${DPKG_ROOT:-}" ]; then
+		rm -rf /run/procmon
+	fi
 fi
 
 if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then

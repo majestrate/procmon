@@ -4,7 +4,10 @@ go 1.24.0
 
 require (
 	github.com/cilium/ebpf v0.21.0
-	golang.org/x/sys v0.37.0
+	github.com/go-jose/go-jose/v4 v4.1.3
+	github.com/pelletier/go-toml/v2 v2.2.4
+	golang.org/x/crypto v0.48.0
+	golang.org/x/sys v0.41.0
 	modernc.org/sqlite v1.42.2
 )
 

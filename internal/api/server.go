@@ -1,0 +1,342 @@
+//go:build linux && amd64
+
+// Package api serves procmon SQLite stats over HTTP on a unix socket.
+// TLS is left to the proxy in front of that socket. This process is the
+// OAuth 2.0 authorization server for its own data routes.
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/majestrate/procmon/internal/oauth"
+	"github.com/majestrate/procmon/internal/store"
+)
+
+const (
+	defaultLimit = 1000
+	maxLimit     = 10000
+	realm        = "procmon"
+)
+
+// Server is the HTTP API.
+type Server struct {
+	reader *store.Reader
+	oauth  *oauth.Provider
+	now    func() time.Time
+}
+
+// New builds a server that issues and checks its own OAuth access tokens.
+func New(reader *store.Reader, provider *oauth.Provider) (*Server, error) {
+	if reader == nil {
+		return nil, fmt.Errorf("reader is nil")
+	}
+	if provider == nil {
+		return nil, fmt.Errorf("oauth provider is nil")
+	}
+	return &Server{
+		reader: reader,
+		oauth:  provider,
+		now:    time.Now,
+	}, nil
+}
+
+// Handler routes the API. Discovery, the token endpoint, and OpenAPI are not bearer-gated.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	s.oauth.Register(mux)
+	mux.HandleFunc("GET "+s.oauth.Path("/openapi.json"), s.serveOpenAPI)
+	mux.Handle("GET "+s.oauth.Path("/v1/syscall-stats"), s.authed(http.HandlerFunc(s.serveStats)))
+	mux.Handle("GET "+s.oauth.Path("/v1/flushes"), s.authed(http.HandlerFunc(s.serveFlushes)))
+	return mux
+}
+
+func (s *Server) authed(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := bearerToken(r)
+		if err != nil {
+			writeOAuthError(w, http.StatusUnauthorized, "invalid_request", "bearer token required")
+			return
+		}
+		if err := s.oauth.Verify(raw); err != nil {
+			slog.Debug("oauth token rejected", "err", err)
+			writeOAuthError(w, http.StatusUnauthorized, "invalid_token", "bearer token rejected")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func bearerToken(r *http.Request) (string, error) {
+	h := r.Header.Get("Authorization")
+	if h == "" {
+		return "", errors.New("missing")
+	}
+	scheme, token, ok := strings.Cut(h, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" || strings.Contains(token, " ") {
+		return "", errors.New("malformed")
+	}
+	return token, nil
+}
+
+func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
+	f, err := s.filter(r, true)
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	stats, err := s.reader.SyscallStats(r.Context(), store.StatsFilter{
+		Container:   f.container,
+		Comm:        f.comm,
+		SyscallName: f.syscall,
+		Since:       f.since,
+		Until:       f.until,
+		Limit:       f.limit,
+	})
+	if err != nil {
+		slog.Error("syscall stats query", "err", err)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
+		return
+	}
+	out := make([]statJSON, 0, len(stats))
+	for _, st := range stats {
+		out = append(out, statJSON{
+			Container:   st.Container,
+			CgroupID:    st.CgroupID,
+			Comm:        st.Comm,
+			SyscallNr:   st.SyscallNr,
+			SyscallName: st.SyscallName,
+			Calls:       st.Calls,
+			Errors:      st.Errors,
+			TotalNs:     st.TotalNs,
+		})
+	}
+	writeJSON(w, http.StatusOK, statsResponse{SyscallStats: out})
+}
+
+func (s *Server) serveFlushes(w http.ResponseWriter, r *http.Request) {
+	f, err := s.filter(r, false)
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	flushes, err := s.reader.Flushes(r.Context(), f.since, f.until, f.limit)
+	if err != nil {
+		slog.Error("flushes query", "err", err)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
+		return
+	}
+	out := make([]flushJSON, 0, len(flushes))
+	for _, fl := range flushes {
+		out = append(out, flushJSON{
+			WindowStart:    formatTime(fl.WindowStart),
+			WindowEnd:      formatTime(fl.WindowEnd),
+			ContainerCount: fl.ContainerCount,
+			RowCount:       fl.RowCount,
+			Calls:          fl.Calls,
+			Errors:         fl.Errors,
+			Dropped:        fl.Dropped,
+			Walks:          fl.Walks,
+		})
+	}
+	writeJSON(w, http.StatusOK, flushesResponse{Flushes: out})
+}
+
+type queryFilter struct {
+	container string
+	comm      string
+	syscall   string
+	since     time.Time
+	until     time.Time
+	limit     int
+}
+
+func (s *Server) filter(r *http.Request, withSeries bool) (queryFilter, error) {
+	q := r.URL.Query()
+	now := s.now()
+	since, err := parseBound(q.Get("since"), now)
+	if err != nil {
+		return queryFilter{}, fmt.Errorf("since %w", err)
+	}
+	until, err := parseBound(q.Get("until"), now)
+	if err != nil {
+		return queryFilter{}, fmt.Errorf("until %w", err)
+	}
+	if !since.IsZero() && !until.IsZero() && since.After(until) {
+		return queryFilter{}, fmt.Errorf("since is after until")
+	}
+	limit := defaultLimit
+	if raw := q.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > maxLimit {
+			return queryFilter{}, fmt.Errorf("limit must be an integer from 1 to %d", maxLimit)
+		}
+		limit = n
+	}
+	f := queryFilter{since: since, until: until, limit: limit}
+	if withSeries {
+		f.container = q.Get("container")
+		f.comm = q.Get("comm")
+		f.syscall = q.Get("syscall")
+	}
+	return f, nil
+}
+
+func parseBound(raw string, now time.Time) (time.Time, error) {
+	if raw == "" {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return time.Time{}, errors.New("must be RFC3339 or a duration such as 1h")
+	}
+	if d < 0 {
+		return time.Time{}, errors.New("duration must not be negative")
+	}
+	return now.Add(-d), nil
+}
+
+func formatTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+type statsResponse struct {
+	SyscallStats []statJSON `json:"syscall_stats"`
+}
+
+type statJSON struct {
+	Container   string `json:"container"`
+	CgroupID    uint64 `json:"cgroup_id"`
+	Comm        string `json:"comm"`
+	SyscallNr   uint32 `json:"syscall_nr"`
+	SyscallName string `json:"syscall_name"`
+	Calls       uint64 `json:"calls"`
+	Errors      uint64 `json:"errors"`
+	TotalNs     uint64 `json:"total_ns"`
+}
+
+type flushesResponse struct {
+	Flushes []flushJSON `json:"flushes"`
+}
+
+type flushJSON struct {
+	WindowStart    string `json:"window_start"`
+	WindowEnd      string `json:"window_end"`
+	ContainerCount int    `json:"container_count"`
+	RowCount       int    `json:"row_count"`
+	Calls          uint64 `json:"calls"`
+	Errors         uint64 `json:"errors"`
+	Dropped        uint64 `json:"dropped"`
+	Walks          uint64 `json:"walks"`
+}
+
+type oauthError struct {
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description,omitempty"`
+}
+
+func writeOAuthError(w http.ResponseWriter, status int, code, description string) {
+	if status == http.StatusUnauthorized {
+		hdr := `Bearer realm="` + realm + `"`
+		if code != "" {
+			hdr += `, error="` + code + `"`
+		}
+		w.Header().Set("WWW-Authenticate", hdr)
+	}
+	writeJSON(w, status, oauthError{Error: code, ErrorDescription: description})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, `{"error":"server_error"}`, http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+// ListenUnix listens on an absolute filesystem path. mode is the socket mode
+// and must include owner read and write. A stale socket file is removed when
+// nothing is accepting on it.
+func ListenUnix(path string, mode os.FileMode) (net.Listener, error) {
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("listen path must be an absolute unix socket path")
+	}
+	if mode&^0o777 != 0 || mode&0o600 != 0o600 {
+		return nil, fmt.Errorf("listen mode must include owner read and write")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	if err := removeStaleSocket(path); err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		ln.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	if ln.Addr().Network() != "unix" {
+		ln.Close()
+		_ = os.Remove(path)
+		return nil, fmt.Errorf("listener network is %s", ln.Addr().Network())
+	}
+	return ln, nil
+}
+
+func removeStaleSocket(path string) error {
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	c, err := net.Dial("unix", path)
+	if err == nil {
+		c.Close()
+		return fmt.Errorf("%s is already in use", path)
+	}
+	return os.Remove(path)
+}
+
+// SetSocketGroup changes the socket's group so the TLS terminator can connect.
+func SetSocketGroup(path, group string) error {
+	g, err := user.LookupGroup(group)
+	if err != nil {
+		return fmt.Errorf("listen group %q: %w", group, err)
+	}
+	gid, err := strconv.Atoi(g.Gid)
+	if err != nil {
+		return fmt.Errorf("listen group %q: %w", group, err)
+	}
+	if err := os.Chown(path, -1, gid); err != nil {
+		return fmt.Errorf("chown %s: %w", path, err)
+	}
+	return nil
+}
+
+// WithNow overrides the clock used to resolve duration query parameters.
+func (s *Server) WithNow(now func() time.Time) {
+	if now != nil {
+		s.now = now
+	}
+}

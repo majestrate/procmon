@@ -13,10 +13,10 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/majestrate/procmon/internal/agent"
 	"github.com/majestrate/procmon/internal/bpf"
+	"github.com/majestrate/procmon/internal/config"
 	"github.com/majestrate/procmon/internal/lxc"
 	"github.com/majestrate/procmon/internal/store"
 )
@@ -31,13 +31,11 @@ func main() {
 func run(args []string) error {
 	fs := flag.NewFlagSet("procmon", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	dbPath := fs.String("db", "/var/lib/procmon/metrics.db", "SQLite database path")
-	flushEvery := fs.Duration("flush-interval", 30*time.Second, "how often to write in-memory aggregates to SQLite")
-	discoverEvery := fs.Duration("discover-interval", 2*time.Second, "how often to rescan for LXC payload cgroups")
-	cgroupRoot := fs.String("cgroup-root", "/sys/fs/cgroup", "cgroup v2 mountpoint")
-	prefix := fs.String("payload-prefix", lxc.DefaultPrefix, "directory name prefix of an LXC payload cgroup")
-	retain := fs.Duration("retain", 7*24*time.Hour, "delete samples older than this; 0 keeps every row")
-	debug := fs.Bool("debug", false, "log cgroup paths and cache details")
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "Usage: procmon [-config path]")
+		fs.PrintDefaults()
+	}
+	configPath := fs.String("config", "/etc/procmon/procmon.toml", "TOML configuration file")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -47,25 +45,23 @@ func run(args []string) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments %q", fs.Args())
 	}
-	if *flushEvery <= 0 || *discoverEvery <= 0 {
-		return fmt.Errorf("flush-interval and discover-interval must be positive")
-	}
-	if *retain < 0 {
-		return fmt.Errorf("retain must be zero or positive")
-	}
-
-	level := slog.LevelInfo
-	if *debug {
-		level = slog.LevelDebug
-	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
-
-	root, err := lxc.ResolveRoot(*cgroupRoot)
+	cfg, err := config.LoadConfig(*configPath)
 	if err != nil {
 		return err
 	}
 
-	db, err := store.Open(*dbPath, *retain)
+	level := slog.LevelInfo
+	if cfg.Debug {
+		level = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+
+	root, err := lxc.ResolveRoot(cfg.CgroupRoot)
+	if err != nil {
+		return err
+	}
+
+	db, err := store.Open(cfg.DB, cfg.Retain)
 	if err != nil {
 		return err
 	}
@@ -78,11 +74,11 @@ func run(args []string) error {
 	defer coll.Close()
 
 	slog.Info("procmon starting",
-		"db", *dbPath,
+		"db", cfg.DB,
 		"cgroup_root", root,
-		"payload_prefix", *prefix,
-		"flush_interval", flushEvery.String(),
-		"retain", retain.String(),
+		"payload_prefix", cfg.PayloadPrefix,
+		"flush_interval", cfg.FlushInterval.String(),
+		"retain", cfg.Retain.String(),
 	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -94,7 +90,7 @@ func run(args []string) error {
 	app := &agent.Agent{
 		Collector: coll,
 		Store:     db,
-		Discover:  lxc.Discoverer{Root: root, Prefix: *prefix},
+		Discover:  lxc.Discoverer{Root: root, Prefix: cfg.PayloadPrefix},
 	}
-	return app.Run(ctx, *flushEvery, *discoverEvery, hup)
+	return app.Run(ctx, cfg.FlushInterval, cfg.DiscoverInterval, hup)
 }

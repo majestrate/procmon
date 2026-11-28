@@ -1,0 +1,12 @@
+# procmon.target starts the syscall collector and the HTTP API.
+#
+#   sudo systemctl enable --now procmon.target
+
+[Unit]
+Description=LXC syscall metrics and HTTP API
+Wants=procmon.service procmon-api.service
+After=procmon.service procmon-api.service
+
+[Install]
+WantedBy=multi-user.target
+Also=procmon.service procmon-api.service

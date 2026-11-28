@@ -1,0 +1,9 @@
+# procmon counts syscalls from LXC payload cgroups and writes them to SQLite.
+db = "/var/lib/procmon/metrics.db"
+flush_interval = "30s"
+discover_interval = "2s"
+cgroup_root = "/sys/fs/cgroup"
+payload_prefix = "lxc.payload."
+# 0 keeps every row. A duration such as "168h" deletes older samples.
+retain = "0"
+debug = false

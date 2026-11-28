@@ -1,0 +1,48 @@
+# procmon-api serves the SQLite stats on a unix socket. A TLS terminator
+# proxies to that socket. This process does not terminate TLS.
+# /run/procmon is created by tmpfiles.d/procmon.conf.
+#
+#   sudo systemctl enable --now procmon.target
+#   sudo procmon-api -config /etc/procmon/api.toml client add procmon
+
+[Unit]
+Description=procmon HTTP API
+PartOf=procmon.target
+After=procmon.service
+ConditionArchitecture=x86-64
+ConditionPathExists=/etc/procmon/api.toml
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/procmon-api -config /etc/procmon/api.toml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+
+User=root
+Group=root
+StateDirectory=procmon
+StateDirectoryMode=0750
+UMask=0027
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectHostname=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=procmon.target
