@@ -26,7 +26,7 @@ build: generate
 	go build -trimpath -ldflags '$(LDFLAGS)' -o bin/procmon ./cmd/procmon
 	go build -trimpath -ldflags '$(LDFLAGS)' -o bin/procmon-api ./cmd/procmon-api
 
-test:
+test: generate
 	go test ./...
 
 clean:
