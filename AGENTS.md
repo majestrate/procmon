@@ -35,7 +35,7 @@ go generate ./internal/bpf/
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o procmon ./cmd/procmon
 ```
 
-The daemon needs `CAP_BPF`, `CAP_PERFMON`, and permission to read cgroupfs. The systemd unit grants those to root.
+The daemon needs `CAP_BPF`, `CAP_PERFMON`, `CAP_SYS_ADMIN`, and permission to read cgroupfs. The systemd unit grants those to root. On a Debian kernel, `kernel.perf_event_paranoid` above 2 allows `perf_event_open` of a tracepoint for a process that holds `CAP_SYS_ADMIN`.
 
 ```
 sudo make install

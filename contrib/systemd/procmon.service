@@ -30,10 +30,14 @@ TimeoutStopSec=30s
 
 User=root
 Group=root
-# CAP_BPF loads the program, CAP_PERFMON attaches tracepoints,
-# CAP_SYS_RESOURCE covers RLIMIT_MEMLOCK on kernels that still charge it.
-AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE
-CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE
+# CAP_BPF loads the program. CAP_PERFMON is the tracing capability
+# BPF_PROG_LOAD checks. CAP_SYS_ADMIN opens the tracepoint: Debian
+# kernels return EACCES from perf_event_open when
+# kernel.perf_event_paranoid is above 2 unless the caller holds
+# CAP_SYS_ADMIN. CAP_SYS_RESOURCE covers RLIMIT_MEMLOCK on kernels
+# that still charge it.
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN CAP_SYS_RESOURCE
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN CAP_SYS_RESOURCE
 LimitMEMLOCK=infinity
 
 StateDirectory=procmon

@@ -30,10 +30,17 @@ Times in the database are unix nanoseconds.
 The daemon needs
 .BR CAP_BPF ,
 .BR CAP_PERFMON ,
+.BR CAP_SYS_ADMIN ,
 and permission to read cgroupfs.
 The systemd unit
 .B procmon.service
 grants those to root.
+On a Debian kernel,
+.B kernel.perf_event_paranoid
+above 2 allows
+.BR perf_event_open (2)
+of a tracepoint for a process that holds
+.BR CAP_SYS_ADMIN .
 .SH OPTIONS
 .TP
 .BI \-config \ path
