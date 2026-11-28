@@ -38,7 +38,7 @@ jobs:
       - name: Install eBPF build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang libbpf-dev linux-libc-dev make
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev linux-libc-dev make
 
       - name: Run
         env:

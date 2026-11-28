@@ -1,4 +1,4 @@
-# Debian Trixie build dependencies: golang-go clang libbpf-dev linux-libc-dev
+# Debian Trixie build dependencies: golang-go clang llvm libbpf-dev linux-libc-dev
 # Runtime: x86-64, cgroup v2, CAP_BPF, CAP_PERFMON.
 #
 # make generate builds the eBPF object.
