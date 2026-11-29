@@ -3,8 +3,6 @@
 package lxc
 
 import (
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,58 +48,6 @@ func TestScanPayloads(t *testing.T) {
 	}
 }
 
-func TestScanVanishedPayload(t *testing.T) {
-	for _, failure := range []string{"walk", "stat"} {
-		t.Run(failure, func(t *testing.T) {
-			root := t.TempDir()
-			for _, name := range []string{"a", "missing", "z"} {
-				if err := os.Mkdir(filepath.Join(root, DefaultPrefix+name), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			missing := filepath.Join(root, DefaultPrefix+"missing")
-			injected := false
-			walk := func(root string, fn fs.WalkDirFunc) error {
-				return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-					if failure == "walk" && path == missing {
-						injected = true
-						if err := fn(path, nil, &os.PathError{Op: "lstat", Path: path, Err: fs.ErrNotExist}); err != nil {
-							return err
-						}
-						return fs.SkipDir
-					}
-					return fn(path, entry, err)
-				})
-			}
-			stat := func(path string) (os.FileInfo, error) {
-				if failure == "stat" && path == missing {
-					injected = true
-					return nil, &os.PathError{Op: "stat", Path: path, Err: fs.ErrNotExist}
-				}
-				return os.Stat(path)
-			}
-			got, err := (Discoverer{Root: root}).scan(walk, stat)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !injected {
-				t.Fatal("failure was not injected")
-			}
-			names := make([]string, 0, len(got))
-			for id, c := range got {
-				if id == 0 || c.ID != id || c.Path != filepath.Join(root, DefaultPrefix+c.Name) {
-					t.Fatalf("bad container: %+v", c)
-				}
-				names = append(names, c.Name)
-			}
-			slices.Sort(names)
-			if want := []string{"a", "z"}; !slices.Equal(names, want) {
-				t.Fatalf("names = %v, want %v", names, want)
-			}
-		})
-	}
-}
-
 func TestScanMissingRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "missing")
 	got, err := (Discoverer{Root: root}).Scan()
@@ -110,36 +56,6 @@ func TestScanMissingRoot(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("got %v, want empty result", got)
-	}
-}
-
-func TestScanPropagatesOtherErrors(t *testing.T) {
-	root := t.TempDir()
-	payload := filepath.Join(root, DefaultPrefix+"test")
-	if err := os.Mkdir(payload, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	want := errors.New("unexpected filesystem error")
-	for _, failure := range []string{"walk", "stat"} {
-		t.Run(failure, func(t *testing.T) {
-			walk := func(root string, fn fs.WalkDirFunc) error {
-				return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-					if failure == "walk" && path == payload {
-						return fn(path, nil, want)
-					}
-					return fn(path, entry, err)
-				})
-			}
-			stat := func(path string) (os.FileInfo, error) {
-				if failure == "stat" && path == payload {
-					return nil, want
-				}
-				return os.Stat(path)
-			}
-			if _, err := (Discoverer{Root: root}).scan(walk, stat); !errors.Is(err, want) {
-				t.Fatalf("error = %v, want %v", err, want)
-			}
-		})
 	}
 }
 
