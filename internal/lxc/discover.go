@@ -65,7 +65,7 @@ func (d Discoverer) Scan() (map[uint64]Container, error) {
 	found := make(map[uint64]Container)
 	err := filepath.WalkDir(root, func(path string, ent fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			if errors.Is(walkErr, os.ErrPermission) {
+			if errors.Is(walkErr, os.ErrPermission) || errors.Is(walkErr, fs.ErrNotExist) {
 				return nil
 			}
 			return walkErr
@@ -87,7 +87,7 @@ func (d Discoverer) Scan() (map[uint64]Container, error) {
 		}
 		info, err := os.Stat(path)
 		if err != nil {
-			if errors.Is(err, os.ErrPermission) {
+			if errors.Is(err, os.ErrPermission) || errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 			return err
