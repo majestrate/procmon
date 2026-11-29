@@ -1,6 +1,6 @@
 # procmon-api serves the SQLite stats on a unix socket. A TLS terminator
 # proxies to that socket. This process does not terminate TLS.
-# /run/procmon is created by tmpfiles.d/procmon.conf.
+# /run/procmon is created by systemd and tmpfiles.d/procmon.conf.
 #
 # SIGHUP rereads the TOML file and applies it. A read or validation error
 # leaves the running configuration unchanged. SIGINT and SIGTERM close the
@@ -30,6 +30,8 @@ TimeoutStopSec=15s
 
 User=root
 Group=root
+RuntimeDirectory=procmon
+RuntimeDirectoryMode=0755
 StateDirectory=procmon
 StateDirectoryMode=0750
 UMask=0027
