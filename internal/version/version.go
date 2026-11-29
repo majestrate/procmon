@@ -8,4 +8,4 @@ package version
 
 // Version is the project semver. The default is the release version.
 // CI sets a dev version such as 0.3.0-dev.g<git hash> with -ldflags -X.
-var Version = "0.3.1"
+var Version = "0.4.0"
