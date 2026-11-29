@@ -1,0 +1,72 @@
+.TH PROCMON 5 "29 November 2026" "procmon {{.Version}}" "File Formats"
+.SH NAME
+procmon \- SQLite database of LXC syscall aggregates
+.SH DESCRIPTION
+.B procmon
+writes syscall aggregates to one SQLite database.
+The default path is
+.BR /var/lib/procmon/metrics.db .
+.B procmon-api
+reads that database and does not change its schema.
+The
+.B procmon
+daemon applies schema migrations when it opens the database.
+Times are unix nanoseconds.
+.PP
+.B calls
+is the number of syscall entries,
+.B errors
+counts returns in [\-4095, \-1], and
+.B total_ns
+is the sum of time spent in the call.
+.SH TABLES
+.EX
+pid_comm(id, pid, tid, comm)
+syscall_stats(window_start, window_end, container, cgroup_id, pid_comm_id,
+              syscall_nr, syscall_name, calls, errors, total_ns)
+collector_flushes(window_start, window_end, container_count, row_count,
+                  calls, errors, dropped, walks)
+.EE
+.PP
+.B pid_comm
+is the intersection of process id, thread id, and the name captured for
+that thread.
+One thread can have more than one name, and one name is shared by many
+threads.
+.B syscall_stats
+references
+.BR pid_comm .
+A null
+.B pid
+is a sample migrated from a database that did not record process ids.
+A null
+.B tid
+is a sample migrated from a database that did not record thread ids.
+.PP
+.B dropped
+counts aggregates that did not fit in the kernel map.
+.B walks
+counts cgroup-ancestor walks after a cache miss.
+.SH EXAMPLE
+Totals for the last hour:
+.EX
+sqlite3 /var/lib/procmon/metrics.db \\
+  "SELECT s.container, p.pid, p.tid, p.comm, s.syscall_name, SUM(s.calls) AS calls
+   FROM syscall_stats AS s
+   JOIN pid_comm AS p ON p.id = s.pid_comm_id
+   WHERE s.window_end > (strftime('%s','now') \- 3600) * 1000000000
+   GROUP BY s.container, p.pid, p.tid, p.comm, s.syscall_name
+   ORDER BY calls DESC;"
+.EE
+.SH FILES
+.TP
+.I /var/lib/procmon/metrics.db
+Default SQLite database.
+Removed on package purge.
+.SH SEE ALSO
+.BR procmon (8),
+.BR procmon-api (1),
+.BR procmon-api (8),
+.BR procmon-agents (7)
+.SH AUTHOR
+Jeff Becker <jeff@lokinet.io>

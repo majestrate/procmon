@@ -26,12 +26,12 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	}
 	oldEnd := frozen.Add(-48 * time.Hour)
 	if err := w.Write(oldEnd.Add(-time.Minute), oldEnd, []store.Sample{{
-		Container: "web", CgroupID: 7, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 9,
+		Container: "web", CgroupID: 7, Pid: 111, Tid: 8, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 9,
 	}}, store.FlushMeta{ContainerCount: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Write(frozen.Add(-time.Minute), frozen, []store.Sample{{
-		Container: "web", CgroupID: 7, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 4, Errors: 1, TotalNs: 20,
+		Container: "web", CgroupID: 7, Pid: 4242, Tid: 4243, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 4, Errors: 1, TotalNs: 20,
 	}}, store.FlushMeta{ContainerCount: 1, Walks: 2}); err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +95,26 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	if _, ok := paths["/stats/v1/syscall-stats"]; !ok {
 		t.Fatalf("openapi paths = %v", paths)
 	}
+	statProps := comps["schemas"].(map[string]any)["SyscallStat"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := statProps["pid"]; !ok {
+		t.Fatal("openapi SyscallStat has no pid")
+	}
+	if _, ok := statProps["tid"]; !ok {
+		t.Fatal("openapi SyscallStat has no tid")
+	}
+	statsOp := paths["/stats/v1/syscall-stats"].(map[string]any)["get"].(map[string]any)
+	foundPidParam, foundTidParam := false, false
+	for _, p := range statsOp["parameters"].([]any) {
+		switch p.(map[string]any)["name"] {
+		case "pid":
+			foundPidParam = true
+		case "tid":
+			foundTidParam = true
+		}
+	}
+	if !foundPidParam || !foundTidParam {
+		t.Fatal("openapi syscall-stats is missing pid or tid")
+	}
 	syscallOp := paths["/stats/v1/syscalls"].(map[string]any)["get"].(map[string]any)
 	if syscallOp["operationId"] != "listSyscalls" {
 		t.Fatalf("syscalls operation = %#v", syscallOp)
@@ -143,15 +163,65 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	}
 	var body struct {
 		SyscallStats []struct {
-			Calls  uint64 `json:"calls"`
-			Errors uint64 `json:"errors"`
+			Pid    *uint32 `json:"pid"`
+			Tid    *uint32 `json:"tid"`
+			Comm   string  `json:"comm"`
+			Calls  uint64  `json:"calls"`
+			Errors uint64  `json:"errors"`
 		} `json:"syscall_stats"`
 	}
 	if err := json.Unmarshal(okRec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.SyscallStats) != 1 || body.SyscallStats[0].Calls != 4 || body.SyscallStats[0].Errors != 1 {
-		t.Fatalf("stats = %+v, want the window inside the last hour", body.SyscallStats)
+	row := body.SyscallStats
+	if len(row) != 1 || row[0].Calls != 4 || row[0].Errors != 1 || row[0].Comm != "nginx" || row[0].Pid == nil || *row[0].Pid != 4242 || row[0].Tid == nil || *row[0].Tid != 4243 {
+		t.Fatalf("stats = %+v, want the window inside the last hour", row)
+	}
+
+	oldReq := httptest.NewRequest(http.MethodGet, "/stats/v1/syscall-stats?pid=111&comm=nginx", nil)
+	oldReq.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	oldRec := httptest.NewRecorder()
+	h.ServeHTTP(oldRec, oldReq)
+	if oldRec.Code != http.StatusOK {
+		t.Fatalf("pid filter status = %d body %s", oldRec.Code, oldRec.Body.Bytes())
+	}
+	var oldBody struct {
+		SyscallStats []struct {
+			Calls uint64 `json:"calls"`
+		} `json:"syscall_stats"`
+	}
+	if err := json.Unmarshal(oldRec.Body.Bytes(), &oldBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(oldBody.SyscallStats) != 1 || oldBody.SyscallStats[0].Calls != 9 {
+		t.Fatalf("pid filter = %+v, want the older nginx process", oldBody.SyscallStats)
+	}
+
+	byTid := httptest.NewRequest(http.MethodGet, "/stats/v1/syscall-stats?tid=8", nil)
+	byTid.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	byTidRec := httptest.NewRecorder()
+	h.ServeHTTP(byTidRec, byTid)
+	if byTidRec.Code != http.StatusOK {
+		t.Fatalf("tid filter status = %d body %s", byTidRec.Code, byTidRec.Body.Bytes())
+	}
+	var tidBody struct {
+		SyscallStats []struct {
+			Calls uint64 `json:"calls"`
+		} `json:"syscall_stats"`
+	}
+	if err := json.Unmarshal(byTidRec.Body.Bytes(), &tidBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(tidBody.SyscallStats) != 1 || tidBody.SyscallStats[0].Calls != 9 {
+		t.Fatalf("tid filter = %+v, want the older thread", tidBody.SyscallStats)
+	}
+
+	badPid := httptest.NewRequest(http.MethodGet, "/stats/v1/syscall-stats?pid=-1", nil)
+	badPid.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badPid)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("pid -1 status = %d", badRec.Code)
 	}
 
 	noTable := httptest.NewRecorder()

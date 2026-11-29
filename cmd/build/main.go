@@ -1,5 +1,5 @@
 // Command build is the build entry point: go run ./cmd/build.
-// It builds the binaries, renders the man page, and writes the Debian
+// It builds the binaries, renders the man pages, and writes the Debian
 // package. The eBPF object comes from `make generate`. It is not installed.
 package main
 
@@ -47,8 +47,48 @@ procmon.target starts the collector and the API.
 
 const bpfObject = "internal/bpf/monitor_x86_bpfel.o"
 
-const manTemplate = "contrib/man/procmon.8.tmpl"
 const changelogTemplate = "packaging/changelog.yaml.tmpl"
+
+// manPage is one rendered manual page installed with the package.
+type manPage struct {
+	template string
+	file     string
+	gzip     string
+	dest     string
+}
+
+var manPages = []manPage{
+	{
+		template: "contrib/man/procmon.8.tmpl",
+		file:     "dist/procmon.8",
+		gzip:     "dist/procmon.8.gz",
+		dest:     "/usr/share/man/man8/procmon.8.gz",
+	},
+	{
+		template: "contrib/man/procmon-api.1.tmpl",
+		file:     "dist/procmon-api.1",
+		gzip:     "dist/procmon-api.1.gz",
+		dest:     "/usr/share/man/man1/procmon-api.1.gz",
+	},
+	{
+		template: "contrib/man/procmon-api.8.tmpl",
+		file:     "dist/procmon-api.8",
+		gzip:     "dist/procmon-api.8.gz",
+		dest:     "/usr/share/man/man8/procmon-api.8.gz",
+	},
+	{
+		template: "contrib/man/procmon.5.tmpl",
+		file:     "dist/procmon.5",
+		gzip:     "dist/procmon.5.gz",
+		dest:     "/usr/share/man/man5/procmon.5.gz",
+	},
+	{
+		template: "contrib/man/procmon-agents.7.tmpl",
+		file:     "dist/procmon-agents.7",
+		gzip:     "dist/procmon-agents.7.gz",
+		dest:     "/usr/share/man/man7/procmon-agents.7.gz",
+	},
+}
 
 // docVersion is the data for the man page and changelog templates.
 // Version is the project semver. DebianVersion appends the Debian revision.
@@ -142,18 +182,7 @@ func packageInfo() *nfpm.Info {
 			Depends:    []string{"systemd"},
 			Recommends: []string{"lxc"},
 			Suggests:   []string{"sqlite3"},
-			Contents: files.Contents{
-				regular("bin/procmon", "/usr/sbin/procmon", 0o755),
-				regular("bin/procmon-api", "/usr/sbin/procmon-api", 0o755),
-				regular("contrib/systemd/procmon.service", "/usr/lib/systemd/system/procmon.service", 0o644),
-				regular("contrib/systemd/procmon-api.service", "/usr/lib/systemd/system/procmon-api.service", 0o644),
-				regular("contrib/systemd/procmon.target", "/usr/lib/systemd/system/procmon.target", 0o644),
-				regular("contrib/tmpfiles.d/procmon.conf", "/usr/lib/tmpfiles.d/procmon.conf", 0o644),
-				configFile("contrib/procmon.toml", "/etc/procmon/procmon.toml"),
-				configFile("contrib/procmon-api.toml", "/etc/procmon/api.toml"),
-				regular("packaging/copyright", "/usr/share/doc/procmon/copyright", 0o644),
-				regular("dist/procmon.8.gz", "/usr/share/man/man8/procmon.8.gz", 0o644),
-			},
+			Contents:   packageContents(),
 			Scripts: nfpm.Scripts{
 				PostInstall: "packaging/scripts/postinst",
 				PreRemove:   "packaging/scripts/prerm",
@@ -162,6 +191,24 @@ func packageInfo() *nfpm.Info {
 			Deb: nfpm.Deb{Compression: "xz"},
 		},
 	})
+}
+
+func packageContents() files.Contents {
+	contents := files.Contents{
+		regular("bin/procmon", "/usr/sbin/procmon", 0o755),
+		regular("bin/procmon-api", "/usr/sbin/procmon-api", 0o755),
+		regular("contrib/systemd/procmon.service", "/usr/lib/systemd/system/procmon.service", 0o644),
+		regular("contrib/systemd/procmon-api.service", "/usr/lib/systemd/system/procmon-api.service", 0o644),
+		regular("contrib/systemd/procmon.target", "/usr/lib/systemd/system/procmon.target", 0o644),
+		regular("contrib/tmpfiles.d/procmon.conf", "/usr/lib/tmpfiles.d/procmon.conf", 0o644),
+		configFile("contrib/procmon.toml", "/etc/procmon/procmon.toml"),
+		configFile("contrib/procmon-api.toml", "/etc/procmon/api.toml"),
+		regular("packaging/copyright", "/usr/share/doc/procmon/copyright", 0o644),
+	}
+	for _, page := range manPages {
+		contents = append(contents, regular(page.gzip, page.dest, 0o644))
+	}
+	return contents
 }
 
 func regular(src, dst string, mode os.FileMode) *files.Content {
@@ -202,22 +249,28 @@ func renderChangelog(src string, data docVersion) (string, error) {
 }
 
 func writeManPage() error {
-	src, err := os.ReadFile(manTemplate)
-	if err != nil {
-		return err
+	data := versions()
+	for _, page := range manPages {
+		src, err := os.ReadFile(page.template)
+		if err != nil {
+			return err
+		}
+		rendered, err := renderMan(page.template, string(src), data)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(page.file, []byte(rendered), 0o644); err != nil {
+			return err
+		}
+		if err := writeGzip(page.gzip, []byte(rendered)); err != nil {
+			return err
+		}
 	}
-	page, err := renderMan(string(src), versions())
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile("dist/procmon.8", []byte(page), 0o644); err != nil {
-		return err
-	}
-	return writeGzip("dist/procmon.8.gz", []byte(page))
+	return nil
 }
 
-func renderMan(src string, data docVersion) (string, error) {
-	return executeTemplate(manTemplate, src, data)
+func renderMan(name, src string, data docVersion) (string, error) {
+	return executeTemplate(name, src, data)
 }
 
 func executeTemplate(name, src string, data any) (string, error) {

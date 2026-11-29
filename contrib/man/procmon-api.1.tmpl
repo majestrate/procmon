@@ -1,0 +1,139 @@
+.TH PROCMON-API 1 "29 November 2026" "procmon {{.Version}}" "User Commands"
+.SH NAME
+procmon-api \- query procmon syscall statistics and manage API clients
+.SH SYNOPSIS
+.B procmon-api
+[\-config \fIpath\fR]
+.PP
+.B procmon-api
+[\-config \fIpath\fR]
+.B client add
+[\fIid\fR]
+.PP
+.B procmon-api
+[\-config \fIpath\fR]
+.B client list
+.PP
+.B procmon-api
+[\-config \fIpath\fR]
+.B client remove
+.I id
+.SH DESCRIPTION
+.B procmon-api
+reads the SQLite database written by
+.BR procmon (8)
+and serves it over HTTP on a unix socket.
+It does not terminate TLS.
+A TLS terminator proxies to the socket.
+With no client subcommand the process serves until it is signaled.
+The service, configuration keys, and signals are described in
+.BR procmon-api (8).
+The metrics database is described in
+.BR procmon (5).
+.PP
+Client subcommands use the same configuration file and do not serve HTTP.
+An empty client database rejects every token request until a client is added.
+Removing a client rejects that client's outstanding tokens.
+The secret is printed once, when the client is added, and the database keeps
+an Argon2i hash of it.
+.SH OPTIONS
+.TP
+.BI \-config \ path
+TOML configuration file.
+The default is
+.BR /etc/procmon/api.toml .
+.SH COMMANDS
+.TP
+.B client add
+Insert a client and print
+.B client_id
+and
+.B client_secret
+on stdout.
+The id may be omitted and is then generated.
+An id is 1 to 128 characters from letters, digits, period, underscore, and hyphen.
+.TP
+.B client list
+Print client ids and creation times, one per line.
+Secrets are not included.
+.TP
+.BI "client remove " id
+Delete a client.
+.SH HTTP
+Routes are prefixed with the path of
+.BR base_url .
+With
+.B base_url
+.BR https://procmon.example/procmon ,
+a client is added and a token is requested as follows.
+.EX
+procmon-api \-config /etc/procmon/api.toml client add procmon
+curl \-u procmon:"$CLIENT_SECRET" \\
+  \-d grant_type=client_credentials \\
+  https://procmon.example/procmon/oauth/token
+curl \-H "Authorization: Bearer $TOKEN" \\
+  "https://procmon.example/procmon/v1/syscall-stats?since=1h&container=ygg"
+.EE
+.PP
+The grant is
+.BR client_credentials .
+The client authenticates with HTTP Basic or with
+.B client_id
+and
+.B client_secret
+in the form body.
+Data routes require the bearer token.
+These routes are unauthenticated:
+.BR "POST /procmon/oauth/token" ,
+.BR "GET /.well-known/oauth-authorization-server/procmon" ,
+.BR "GET /procmon/oauth/jwks" ,
+and
+.BR "GET /procmon/openapi.json" .
+.PP
+.B GET /procmon/v1/syscall-stats
+returns aggregated syscall counts.
+.B GET /procmon/v1/flushes
+returns collector flush windows.
+.B GET /procmon/v1/syscalls
+returns assigned x86-64 syscall numbers and names.
+Numbers the ABI never assigned are omitted.
+.PP
+.B since
+and
+.B until
+are RFC3339 timestamps, or a Go duration such as
+.B 1h
+meaning that far before now.
+.B until
+is exclusive.
+.B since=1h
+matches the last hour.
+.B limit
+is from 1 to 10000 and defaults to 1000.
+.B syscall-stats
+also accepts
+.BR container ,
+.BR pid ,
+.BR tid ,
+.BR comm ,
+and
+.BR syscall .
+.B pid
+is the thread-group id and
+.B tid
+is the thread id.
+A row recorded before process ids were collected has a null
+.BR pid .
+A row recorded before thread ids were collected has a null
+.BR tid .
+The same paths are available on the unix socket.
+Metadata still names
+.BR base_url ,
+not the socket.
+.SH SEE ALSO
+.BR procmon-api (8),
+.BR procmon (8),
+.BR procmon (5),
+.BR procmon-agents (7)
+.SH AUTHOR
+Jeff Becker <jeff@lokinet.io>

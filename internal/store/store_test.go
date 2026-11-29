@@ -3,6 +3,8 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"testing"
 	"time"
 )
@@ -182,4 +184,308 @@ func TestRetainZeroKeepsEveryRow(t *testing.T) {
 	if flushes != 2 {
 		t.Fatalf("flushes = %d, want both windows kept", flushes)
 	}
+}
+
+func TestPidCommIntersection(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	s, err := Open(path, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	base := time.Unix(1_700_000_000, 0).UTC()
+	first := []Sample{
+		{Container: "web", CgroupID: 7, Pid: 10, Tid: 10, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 4},
+		{Container: "web", CgroupID: 7, Pid: 11, Tid: 11, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 6},
+		{Container: "web", CgroupID: 7, Pid: 10, Tid: 10, Comm: "nginx", SyscallNr: 1, SyscallName: "write", Calls: 1},
+		{Container: "web", CgroupID: 7, Pid: 10, Tid: 12, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 2},
+	}
+	if err := s.Write(base, base, first, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countPidComm(t, s); n != 3 {
+		t.Fatalf("pid_comm rows = %d, want one row per thread", n)
+	}
+
+	later := base.Add(2 * time.Hour)
+	again := []Sample{
+		{Container: "web", CgroupID: 7, Pid: 11, Tid: 11, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 3},
+		{Container: "web", CgroupID: 7, Pid: 11, Tid: 11, Comm: "nginx-old", SyscallNr: 0, SyscallName: "read", Calls: 8},
+	}
+	if err := s.Write(base.Add(time.Hour), later, again, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countPidComm(t, s); n != 2 {
+		t.Fatalf("pid_comm rows = %d, want pid 10 dropped and pid 11 kept under both names", n)
+	}
+	var names int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pid_comm WHERE pid = 11`).Scan(&names); err != nil {
+		t.Fatal(err)
+	}
+	if names != 2 {
+		t.Fatalf("pid 11 names = %d, want nginx and nginx-old", names)
+	}
+	var reused int
+	if err := s.db.QueryRow(`
+SELECT COUNT(*) FROM syscall_stats AS s
+JOIN pid_comm AS p ON p.id = s.pid_comm_id
+WHERE p.pid = 11 AND p.comm = 'nginx'`).Scan(&reused); err != nil {
+		t.Fatal(err)
+	}
+	if reused != 1 {
+		t.Fatalf("surviving nginx rows for pid 11 = %d, want the later window only", reused)
+	}
+}
+
+func TestMigrateLegacyComm(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+CREATE TABLE syscall_stats (
+    id INTEGER PRIMARY KEY,
+    window_start INTEGER NOT NULL,
+    window_end INTEGER NOT NULL,
+    container TEXT NOT NULL,
+    cgroup_id INTEGER NOT NULL,
+    comm TEXT NOT NULL,
+    syscall_nr INTEGER NOT NULL,
+    syscall_name TEXT NOT NULL,
+    calls INTEGER NOT NULL,
+    errors INTEGER NOT NULL,
+    total_ns INTEGER NOT NULL
+);
+CREATE TABLE collector_flushes (
+    id INTEGER PRIMARY KEY,
+    window_start INTEGER NOT NULL,
+    window_end INTEGER NOT NULL,
+    container_count INTEGER NOT NULL,
+    row_count INTEGER NOT NULL,
+    calls INTEGER NOT NULL,
+    errors INTEGER NOT NULL,
+    dropped INTEGER NOT NULL,
+    walks INTEGER NOT NULL
+);
+INSERT INTO syscall_stats (
+    window_start, window_end, container, cgroup_id, comm,
+    syscall_nr, syscall_name, calls, errors, total_ns
+) VALUES (1, 2, 'web', 7, 'nginx', 0, 'read', 10, 1, 100),
+         (1, 2, 'web', 7, 'nginx', 1, 'write', 4, 0, 40)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var version int
+	if err := s.db.QueryRow(`SELECT MAX(version_id) FROM goose_db_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 3 {
+		t.Fatalf("goose version = %d, want 3", version)
+	}
+	var commCol int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('syscall_stats') WHERE name = 'comm'`).Scan(&commCol); err != nil {
+		t.Fatal(err)
+	}
+	if commCol != 0 {
+		t.Fatal("syscall_stats still has a comm column")
+	}
+
+	var calls int64
+	var pid sql.NullInt64
+	var comm string
+	if err := s.db.QueryRow(`
+SELECT p.pid, p.comm, SUM(s.calls)
+FROM syscall_stats AS s
+JOIN pid_comm AS p ON p.id = s.pid_comm_id
+GROUP BY p.id`).Scan(&pid, &comm, &calls); err != nil {
+		t.Fatal(err)
+	}
+	if pid.Valid || comm != "nginx" || calls != 14 {
+		t.Fatalf("legacy row pid=%v comm=%q calls=%d, want a null pid and nginx calls 14", pid, comm, calls)
+	}
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	stats, err := r.SyscallStats(context.Background(), StatsFilter{Comm: "nginx", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats) != 2 || stats[0].Pid != nil || stats[0].Tid != nil || stats[1].Pid != nil || stats[1].Tid != nil || stats[0].Comm != "nginx" {
+		t.Fatalf("legacy stats = %+v, want two nginx rows with a null pid and tid", stats)
+	}
+
+	base := time.Unix(1_700_000_000, 0).UTC()
+	if err := s.Write(base, base, []Sample{{
+		Container: "web", CgroupID: 7, Pid: 50, Comm: "nginx",
+		SyscallNr: 0, SyscallName: "read", Calls: 2,
+	}}, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countPidComm(t, s); n != 2 {
+		t.Fatalf("pid_comm rows = %d, want the legacy name and pid 50", n)
+	}
+}
+
+func TestMigrateAddsThreadID(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+CREATE TABLE pid_comm (
+    id INTEGER PRIMARY KEY,
+    pid INTEGER,
+    comm TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_pid_comm_known ON pid_comm(pid, comm) WHERE pid IS NOT NULL;
+CREATE UNIQUE INDEX idx_pid_comm_legacy ON pid_comm(comm) WHERE pid IS NULL;
+INSERT INTO pid_comm (pid, comm) VALUES (7, 'nginx');
+CREATE TABLE syscall_stats (
+    id INTEGER PRIMARY KEY,
+    window_start INTEGER NOT NULL,
+    window_end INTEGER NOT NULL,
+    container TEXT NOT NULL,
+    cgroup_id INTEGER NOT NULL,
+    pid_comm_id INTEGER NOT NULL REFERENCES pid_comm(id),
+    syscall_nr INTEGER NOT NULL,
+    syscall_name TEXT NOT NULL,
+    calls INTEGER NOT NULL,
+    errors INTEGER NOT NULL,
+    total_ns INTEGER NOT NULL
+);
+INSERT INTO syscall_stats (
+    window_start, window_end, container, cgroup_id, pid_comm_id,
+    syscall_nr, syscall_name, calls, errors, total_ns
+) VALUES (1, 2, 'web', 7, 1, 0, 'read', 5, 0, 10);
+CREATE TABLE collector_flushes (
+    id INTEGER PRIMARY KEY,
+    window_start INTEGER NOT NULL,
+    window_end INTEGER NOT NULL,
+    container_count INTEGER NOT NULL,
+    row_count INTEGER NOT NULL,
+    calls INTEGER NOT NULL,
+    errors INTEGER NOT NULL,
+    dropped INTEGER NOT NULL,
+    walks INTEGER NOT NULL
+);
+CREATE TABLE goose_db_version (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id INTEGER NOT NULL,
+    is_applied INTEGER NOT NULL,
+    tstamp TIMESTAMP DEFAULT (datetime('now'))
+);
+INSERT INTO goose_db_version (version_id, is_applied) VALUES (0, 1), (1, 1), (2, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var tid sql.NullInt64
+	if err := s.db.QueryRow(`SELECT tid FROM pid_comm WHERE pid = 7 AND comm = 'nginx'`).Scan(&tid); err != nil {
+		t.Fatal(err)
+	}
+	if tid.Valid {
+		t.Fatalf("migrated tid = %v, want null", tid.Int64)
+	}
+
+	base := time.Unix(1_700_000_000, 0).UTC()
+	if err := s.Write(base, base, []Sample{{
+		Container: "web", CgroupID: 7, Pid: 7, Tid: 9, Comm: "nginx",
+		SyscallNr: 0, SyscallName: "read", Calls: 2,
+	}}, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countPidComm(t, s); n != 2 {
+		t.Fatalf("pid_comm rows = %d, want the old row and tid 9", n)
+	}
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	stats, err := r.SyscallStats(context.Background(), StatsFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats) != 2 {
+		t.Fatalf("stats = %+v, want the legacy thread and tid 9", stats)
+	}
+	var sawOld, sawNew bool
+	for _, st := range stats {
+		if st.Pid == nil || *st.Pid != 7 || st.Comm != "nginx" {
+			t.Fatalf("stat = %+v", st)
+		}
+		if st.Tid == nil && st.Calls == 5 {
+			sawOld = true
+		}
+		if st.Tid != nil && *st.Tid == 9 && st.Calls == 2 {
+			sawNew = true
+		}
+	}
+	if !sawOld || !sawNew {
+		t.Fatalf("stats = %+v, want a null tid and tid 9", stats)
+	}
+}
+
+func TestOpenPreparesWriteQueries(t *testing.T) {
+	s, err := Open(t.TempDir()+"/metrics.db", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if len(s.stmts) != len(writeQueries) {
+		t.Fatalf("prepared %d statements, want %d", len(s.stmts), len(writeQueries))
+	}
+	for _, name := range writeQueries {
+		if _, err := s.stmts.Get(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mode string
+	if err := s.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	var fk, busy, syncMode int
+	if err := s.db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`PRAGMA busy_timeout`).Scan(&busy); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`PRAGMA synchronous`).Scan(&syncMode); err != nil {
+		t.Fatal(err)
+	}
+	if mode != "wal" || fk != 1 || busy != 5000 || syncMode != 1 {
+		t.Fatalf("journal_mode=%s foreign_keys=%d busy_timeout=%d synchronous=%d", mode, fk, busy, syncMode)
+	}
+}
+
+func countPidComm(t *testing.T, s *Store) int {
+	t.Helper()
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pid_comm`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

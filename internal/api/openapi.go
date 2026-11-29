@@ -16,7 +16,9 @@ func (s *Server) openAPIDoc() map[string]any {
 	bearer := []any{map[string]any{"oauth2": []any{}}}
 	statsParams := []any{
 		param("container", "query", "LXC payload name", false),
-		param("comm", "query", "process comm, at most 16 bytes", false),
+		param("pid", "query", "process id (thread group id)", false),
+		param("tid", "query", "thread id", false),
+		param("comm", "query", "thread name observed for that id, at most 16 bytes", false),
 		param("syscall", "query", "syscall name, such as read", false),
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
@@ -118,7 +120,9 @@ func (s *Server) openAPIDoc() map[string]any {
 					"properties": map[string]any{
 						"container":    map[string]any{"type": "string"},
 						"cgroup_id":    map[string]any{"type": "integer"},
-						"comm":         map[string]any{"type": "string"},
+						"pid":          map[string]any{"type": "integer", "nullable": true, "description": "thread group id; null when the sample predates pid collection"},
+						"tid":          map[string]any{"type": "integer", "nullable": true, "description": "thread id; null when the sample predates thread ids"},
+						"comm":         map[string]any{"type": "string", "description": "name observed for that thread"},
 						"syscall_nr":   map[string]any{"type": "integer"},
 						"syscall_name": map[string]any{"type": "string"},
 						"calls":        map[string]any{"type": "integer"},

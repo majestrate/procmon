@@ -99,6 +99,8 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 	}
 	stats, err := s.reader.SyscallStats(r.Context(), store.StatsFilter{
 		Container:   f.container,
+		Pid:         f.pid,
+		Tid:         f.tid,
 		Comm:        f.comm,
 		SyscallName: f.syscall,
 		Since:       f.since,
@@ -115,6 +117,8 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 		out = append(out, statJSON{
 			Container:   st.Container,
 			CgroupID:    st.CgroupID,
+			Pid:         st.Pid,
+			Tid:         st.Tid,
 			Comm:        st.Comm,
 			SyscallNr:   st.SyscallNr,
 			SyscallName: st.SyscallName,
@@ -165,6 +169,8 @@ func (s *Server) serveFlushes(w http.ResponseWriter, r *http.Request) {
 
 type queryFilter struct {
 	container string
+	pid       *uint32
+	tid       *uint32
 	comm      string
 	syscall   string
 	since     time.Time
@@ -197,10 +203,32 @@ func (s *Server) filter(r *http.Request, withSeries bool) (queryFilter, error) {
 	f := queryFilter{since: since, until: until, limit: limit}
 	if withSeries {
 		f.container = q.Get("container")
+		if raw := q.Get("pid"); raw != "" {
+			pid, err := parseU32(raw, "pid")
+			if err != nil {
+				return queryFilter{}, err
+			}
+			f.pid = &pid
+		}
+		if raw := q.Get("tid"); raw != "" {
+			tid, err := parseU32(raw, "tid")
+			if err != nil {
+				return queryFilter{}, err
+			}
+			f.tid = &tid
+		}
 		f.comm = q.Get("comm")
 		f.syscall = q.Get("syscall")
 	}
 	return f, nil
+}
+
+func parseU32(raw, name string) (uint32, error) {
+	n, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer from 0 to 4294967295", name)
+	}
+	return uint32(n), nil
 }
 
 func parseBound(raw string, now time.Time) (time.Time, error) {
@@ -229,14 +257,16 @@ type statsResponse struct {
 }
 
 type statJSON struct {
-	Container   string `json:"container"`
-	CgroupID    uint64 `json:"cgroup_id"`
-	Comm        string `json:"comm"`
-	SyscallNr   uint32 `json:"syscall_nr"`
-	SyscallName string `json:"syscall_name"`
-	Calls       uint64 `json:"calls"`
-	Errors      uint64 `json:"errors"`
-	TotalNs     uint64 `json:"total_ns"`
+	Container   string  `json:"container"`
+	CgroupID    uint64  `json:"cgroup_id"`
+	Pid         *uint32 `json:"pid"`
+	Tid         *uint32 `json:"tid"`
+	Comm        string  `json:"comm"`
+	SyscallNr   uint32  `json:"syscall_nr"`
+	SyscallName string  `json:"syscall_name"`
+	Calls       uint64  `json:"calls"`
+	Errors      uint64  `json:"errors"`
+	TotalNs     uint64  `json:"total_ns"`
 }
 
 type syscallsResponse struct {

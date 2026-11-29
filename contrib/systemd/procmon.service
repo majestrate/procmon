@@ -8,8 +8,9 @@
 #   sudo systemctl enable --now procmon.target
 #
 #   sudo sqlite3 /var/lib/procmon/metrics.db \
-#     "SELECT container, syscall_name, SUM(calls) FROM syscall_stats
-#      GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;"
+#     "SELECT s.container, p.pid, p.tid, p.comm, s.syscall_name, SUM(s.calls)
+#      FROM syscall_stats AS s JOIN pid_comm AS p ON p.id = s.pid_comm_id
+#      GROUP BY 1, 2, 3, 4, 5 ORDER BY 6 DESC LIMIT 20;"
 
 [Unit]
 Description=Monitor LXC container syscalls for audit purposes

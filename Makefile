@@ -2,7 +2,7 @@
 # Runtime: x86-64, cgroup v2, CAP_BPF, CAP_PERFMON.
 #
 # make generate builds the eBPF object.
-# go run ./cmd/build builds the binaries, renders the man page, and
+# go run ./cmd/build builds the binaries, renders the man pages, and
 # writes the Debian package.
 # VERSION, when set, replaces internal/version.Version for that build.
 # CI dev packages use <version>-dev.g<git hash>.
@@ -15,7 +15,10 @@ export CGO_ENABLED := 0
 PREFIX ?= /usr
 BINDIR ?= $(PREFIX)/sbin
 UNITDIR ?= $(PREFIX)/lib/systemd/system
+MAN1DIR ?= $(PREFIX)/share/man/man1
 MANDIR ?= $(PREFIX)/share/man/man8
+MAN5DIR ?= $(PREFIX)/share/man/man5
+MAN7DIR ?= $(PREFIX)/share/man/man7
 SYSCONFDIR ?= /etc
 TMPFILESDIR ?= $(PREFIX)/lib/tmpfiles.d
 
@@ -43,13 +46,17 @@ clean:
 	go clean ./...
 
 install: build
-	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(UNITDIR) $(DESTDIR)$(MANDIR)
+	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(UNITDIR) $(DESTDIR)$(MAN1DIR) $(DESTDIR)$(MANDIR) $(DESTDIR)$(MAN5DIR) $(DESTDIR)$(MAN7DIR)
 	install -m 0755 bin/procmon $(DESTDIR)$(BINDIR)/procmon
 	install -m 0755 bin/procmon-api $(DESTDIR)$(BINDIR)/procmon-api
 	install -m 0644 contrib/systemd/procmon.service $(DESTDIR)$(UNITDIR)/procmon.service
 	install -m 0644 contrib/systemd/procmon-api.service $(DESTDIR)$(UNITDIR)/procmon-api.service
 	install -m 0644 contrib/systemd/procmon.target $(DESTDIR)$(UNITDIR)/procmon.target
+	install -m 0644 dist/procmon-api.1 $(DESTDIR)$(MAN1DIR)/procmon-api.1
 	install -m 0644 dist/procmon.8 $(DESTDIR)$(MANDIR)/procmon.8
+	install -m 0644 dist/procmon-api.8 $(DESTDIR)$(MANDIR)/procmon-api.8
+	install -m 0644 dist/procmon.5 $(DESTDIR)$(MAN5DIR)/procmon.5
+	install -m 0644 dist/procmon-agents.7 $(DESTDIR)$(MAN7DIR)/procmon-agents.7
 	install -D -m 0644 contrib/procmon.toml $(DESTDIR)$(SYSCONFDIR)/procmon/procmon.toml
 	install -D -m 0644 contrib/procmon-api.toml $(DESTDIR)$(SYSCONFDIR)/procmon/api.toml
 	install -D -m 0644 contrib/tmpfiles.d/procmon.conf $(DESTDIR)$(TMPFILESDIR)/procmon.conf

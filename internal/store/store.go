@@ -6,6 +6,7 @@ package store
 import (
 	"cmp"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,14 +14,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/majestrate/procmon/internal/sqlstmt"
 	_ "modernc.org/sqlite"
 )
 
 // Sample is one aggregate row for a flush window.
-// Window bounds and RecordedAt are unix nanoseconds.
+// Pid is the thread group id, Tid is the thread id, and Comm is the name
+// captured for that thread. All three are stored in pid_comm; syscall_stats
+// holds that row's id. Window bounds are unix nanoseconds.
 type Sample struct {
 	Container   string
 	CgroupID    uint64
+	Pid         uint32
+	Tid         uint32
 	Comm        string
 	SyscallNr   uint32
 	SyscallName string
@@ -40,6 +46,7 @@ type FlushMeta struct {
 type Store struct {
 	db     *sql.DB
 	retain time.Duration
+	stmts  sqlstmt.Set
 }
 
 // Open creates the database and its parent directory.
@@ -51,75 +58,37 @@ func Open(path string, retain time.Duration) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := openSQLite(path, writerPragmas, nil)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, retain: retain}
-	if err := s.migrate(); err != nil {
+	if err := db.Ping(); err != nil {
 		db.Close()
 		return nil, err
 	}
-	return s, nil
-}
-
-func (s *Store) migrate() error {
-	pragmas := []string{
-		`PRAGMA journal_mode = WAL`,
-		`PRAGMA synchronous = NORMAL`,
-		`PRAGMA busy_timeout = 5000`,
-		`PRAGMA foreign_keys = ON`,
-		`PRAGMA temp_store = MEMORY`,
+	if err := applyMigrations(db); err != nil {
+		db.Close()
+		return nil, err
 	}
-	for _, q := range pragmas {
-		if _, err := s.db.Exec(q); err != nil {
-			return fmt.Errorf("%s: %w", q, err)
-		}
+	stmts, err := prepareDir(db, writeSQL, "sql/write", writeQueries)
+	if err != nil {
+		db.Close()
+		return nil, err
 	}
-	schema := `
-CREATE TABLE IF NOT EXISTS syscall_stats (
-    id INTEGER PRIMARY KEY,
-    window_start INTEGER NOT NULL,
-    window_end INTEGER NOT NULL,
-    container TEXT NOT NULL,
-    cgroup_id INTEGER NOT NULL,
-    comm TEXT NOT NULL,
-    syscall_nr INTEGER NOT NULL,
-    syscall_name TEXT NOT NULL,
-    calls INTEGER NOT NULL,
-    errors INTEGER NOT NULL,
-    total_ns INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_syscall_stats_window_end
-    ON syscall_stats(window_end);
-CREATE INDEX IF NOT EXISTS idx_syscall_stats_container
-    ON syscall_stats(container, syscall_name, window_end);
-
-CREATE TABLE IF NOT EXISTS collector_flushes (
-    id INTEGER PRIMARY KEY,
-    window_start INTEGER NOT NULL,
-    window_end INTEGER NOT NULL,
-    container_count INTEGER NOT NULL,
-    row_count INTEGER NOT NULL,
-    calls INTEGER NOT NULL,
-    errors INTEGER NOT NULL,
-    dropped INTEGER NOT NULL,
-    walks INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_collector_flushes_window_end
-    ON collector_flushes(window_end);
-`
-	if _, err := s.db.Exec(schema); err != nil {
-		return err
-	}
-	return nil
+	return &Store{db: db, retain: retain, stmts: stmts}, nil
 }
 
 // Write stores one flush window and applies retention against windowEnd.
 func (s *Store) Write(windowStart, windowEnd time.Time, samples []Sample, meta FlushMeta) error {
 	slices.SortFunc(samples, func(a, b Sample) int {
 		if c := strings.Compare(a.Container, b.Container); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Pid, b.Pid); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Tid, b.Tid); c != 0 {
 			return c
 		}
 		if c := strings.Compare(a.Comm, b.Comm); c != 0 {
@@ -134,36 +103,50 @@ func (s *Store) Write(windowStart, windowEnd time.Time, samples []Sample, meta F
 		errors += sm.Errors
 	}
 
+	insertStats, err := s.stmts.Get("insert_syscall_stats")
+	if err != nil {
+		return err
+	}
+	insertFlush, err := s.stmts.Get("insert_flush")
+	if err != nil {
+		return err
+	}
+	insertName, err := s.stmts.Get("insert_pid_comm")
+	if err != nil {
+		return err
+	}
+	selectName, err := s.stmts.Get("select_pid_comm")
+	if err != nil {
+		return err
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare(`
-INSERT INTO syscall_stats (
-    window_start, window_end, container, cgroup_id, comm,
-    syscall_nr, syscall_name, calls, errors, total_ns
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
+	statsStmt := tx.Stmt(insertStats)
+	flushStmt := tx.Stmt(insertFlush)
+	insertNameStmt := tx.Stmt(insertName)
+	selectNameStmt := tx.Stmt(selectName)
 
 	start := windowStart.UnixNano()
 	end := windowEnd.UnixNano()
+	names := make(map[pidCommKey]int64, len(samples))
 	for _, sm := range samples {
-		if _, err := stmt.Exec(
-			start, end, sm.Container, int64(sm.CgroupID), sm.Comm,
+		nameID, err := pidCommID(insertNameStmt, selectNameStmt, names, sm.Pid, sm.Tid, sm.Comm)
+		if err != nil {
+			return err
+		}
+		if _, err := statsStmt.Exec(
+			start, end, sm.Container, int64(sm.CgroupID), nameID,
 			sm.SyscallNr, sm.SyscallName, int64(sm.Calls), int64(sm.Errors), int64(sm.TotalNs),
 		); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`
-INSERT INTO collector_flushes (
-    window_start, window_end, container_count, row_count, calls, errors, dropped, walks
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	if _, err := flushStmt.Exec(
 		start, end, meta.ContainerCount, len(samples), int64(calls), int64(errors), int64(meta.Dropped), int64(meta.Walks),
 	); err != nil {
 		return err
@@ -171,14 +154,59 @@ INSERT INTO collector_flushes (
 
 	if s.retain > 0 {
 		cutoff := windowEnd.Add(-s.retain).UnixNano()
-		if _, err := tx.Exec(`DELETE FROM syscall_stats WHERE window_end < ?`, cutoff); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM collector_flushes WHERE window_end < ?`, cutoff); err != nil {
+		if err := s.execRetention(tx, cutoff); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+func (s *Store) execRetention(tx *sql.Tx, cutoff int64) error {
+	deleteStats, err := s.stmts.Get("delete_syscall_stats")
+	if err != nil {
+		return err
+	}
+	deleteNames, err := s.stmts.Get("delete_pid_comm")
+	if err != nil {
+		return err
+	}
+	deleteFlushes, err := s.stmts.Get("delete_flushes")
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Stmt(deleteStats).Exec(cutoff); err != nil {
+		return err
+	}
+	if _, err := tx.Stmt(deleteNames).Exec(); err != nil {
+		return err
+	}
+	_, err = tx.Stmt(deleteFlushes).Exec(cutoff)
+	return err
+}
+
+type pidCommKey struct {
+	pid  uint32
+	tid  uint32
+	comm string
+}
+
+// pidCommID returns the intersection row for this process id, thread id, and
+// name, inserting it when the triple has not been seen before.
+func pidCommID(insert, lookup *sql.Stmt, seen map[pidCommKey]int64, pid, tid uint32, comm string) (int64, error) {
+	key := pidCommKey{pid: pid, tid: tid, comm: comm}
+	if id, ok := seen[key]; ok {
+		return id, nil
+	}
+	var id int64
+	err := insert.QueryRow(int64(pid), int64(tid), comm).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = lookup.QueryRow(int64(pid), int64(tid), comm).Scan(&id)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("pid %d tid %d comm %q: %w", pid, tid, comm, err)
+	}
+	seen[key] = id
+	return id, nil
 }
 
 // SetRetain changes how long flushed rows are kept. Zero keeps every row.
@@ -190,12 +218,18 @@ func (s *Store) SetRetain(retain time.Duration) {
 // Vacuum rewrites the database so pages freed by retention are returned to
 // the OS. It holds the write lock until it finishes.
 func (s *Store) Vacuum() error {
-	_, err := s.db.Exec(`VACUUM`)
+	stmt, err := s.stmts.Get("vacuum")
+	if err != nil {
+		return err
+	}
+	_, err = stmt.Exec()
 	return err
 }
 
 // Close checkpoints the WAL and closes the database.
 func (s *Store) Close() error {
-	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	return s.db.Close()
+	if stmt, err := s.stmts.Get("wal_checkpoint"); err == nil {
+		_, _ = stmt.Exec()
+	}
+	return errors.Join(s.stmts.Close(), s.db.Close())
 }

@@ -8,14 +8,15 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/majestrate/procmon/internal/sqlstmt"
 	"golang.org/x/crypto/argon2"
 	_ "modernc.org/sqlite"
 )
@@ -46,8 +47,9 @@ type Client struct {
 // Clients is the SQLite database of OAuth client ids and secret hashes.
 // It is separate from the metrics database.
 type Clients struct {
-	path string
-	db   *sql.DB
+	path  string
+	db    *sql.DB
+	stmts sqlstmt.Set
 }
 
 // OpenClients opens or creates the client database at path.
@@ -58,45 +60,29 @@ func OpenClients(path string) (*Clients, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, err
 	}
-	dsn := (&url.URL{Scheme: "file", Path: path}).String()
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", clientDSN(path))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	c := &Clients{path: path, db: db}
-	if err := c.migrate(); err != nil {
+	if err := db.Ping(); err != nil {
 		db.Close()
 		return nil, err
 	}
+	stmts, err := prepareClients(db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	c := &Clients{path: path, db: db, stmts: stmts}
+	c.chmod()
 	return c, nil
 }
 
-func (c *Clients) migrate() error {
-	for _, q := range []string{
-		`PRAGMA journal_mode = WAL`,
-		`PRAGMA synchronous = NORMAL`,
-		`PRAGMA busy_timeout = 5000`,
-	} {
-		if _, err := c.db.Exec(q); err != nil {
-			return fmt.Errorf("%s: %w", q, err)
-		}
-	}
-	_, err := c.db.Exec(`
-CREATE TABLE IF NOT EXISTS clients (
-    client_id TEXT PRIMARY KEY,
-    secret_hash TEXT NOT NULL,
-    created_unix INTEGER NOT NULL
-)`)
-	if err != nil {
-		return err
-	}
-	c.chmod()
-	return nil
-}
-
 // Close closes the database.
-func (c *Clients) Close() error { return c.db.Close() }
+func (c *Clients) Close() error {
+	return errors.Join(c.stmts.Close(), c.db.Close())
+}
 
 // Add inserts a client and returns a new secret. The secret is not stored.
 // An empty id is replaced with a generated one.
@@ -118,10 +104,11 @@ func (c *Clients) Add(id string) (clientID, secret string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	_, err = c.db.Exec(
-		`INSERT INTO clients (client_id, secret_hash, created_unix) VALUES (?, ?, ?)`,
-		id, sum, time.Now().Unix(),
-	)
+	stmt, err := c.stmts.Get("insert_client")
+	if err != nil {
+		return "", "", err
+	}
+	_, err = stmt.Exec(id, sum, time.Now().Unix())
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return "", "", fmt.Errorf("client %q already exists", id)
@@ -134,7 +121,11 @@ func (c *Clients) Add(id string) (clientID, secret string, err error) {
 
 // Remove deletes a client. Existing access tokens for it stop working.
 func (c *Clients) Remove(id string) error {
-	res, err := c.db.Exec(`DELETE FROM clients WHERE client_id = ?`, id)
+	stmt, err := c.stmts.Get("delete_client")
+	if err != nil {
+		return err
+	}
+	res, err := stmt.Exec(id)
 	if err != nil {
 		return err
 	}
@@ -151,7 +142,11 @@ func (c *Clients) Remove(id string) error {
 
 // List returns client ids and creation times. Secrets are not included.
 func (c *Clients) List() ([]Client, error) {
-	rows, err := c.db.Query(`SELECT client_id, created_unix FROM clients ORDER BY client_id`)
+	stmt, err := c.stmts.Get("list_clients")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := stmt.Query()
 	if err != nil {
 		return nil, err
 	}
@@ -171,8 +166,12 @@ func (c *Clients) List() ([]Client, error) {
 
 // Valid reports whether id and secret match a stored client.
 func (c *Clients) Valid(id, secret string) (bool, error) {
+	stmt, err := c.stmts.Get("select_secret")
+	if err != nil {
+		return false, err
+	}
 	var stored string
-	err := c.db.QueryRow(`SELECT secret_hash FROM clients WHERE client_id = ?`, id).Scan(&stored)
+	err = stmt.QueryRow(id).Scan(&stored)
 	if err == sql.ErrNoRows {
 		// A missing client runs Argon2i at the same cost as a stored client.
 		verifyArgon2i(secret, "")
@@ -186,8 +185,12 @@ func (c *Clients) Valid(id, secret string) (bool, error) {
 
 // Exists reports whether id is a current client.
 func (c *Clients) Exists(id string) (bool, error) {
+	stmt, err := c.stmts.Get("count_client")
+	if err != nil {
+		return false, err
+	}
 	var n int
-	err := c.db.QueryRow(`SELECT COUNT(*) FROM clients WHERE client_id = ?`, id).Scan(&n)
+	err = stmt.QueryRow(id).Scan(&n)
 	if err != nil {
 		return false, err
 	}

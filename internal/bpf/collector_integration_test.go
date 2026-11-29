@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 	"testing"
@@ -26,14 +27,25 @@ func TestMain(m *testing.M) {
 }
 
 func runBPFChild() {
+	runtime.LockOSThread()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGUSR1)
 	fmt.Println("ready")
 	<-sig
+	done := make(chan int, 1)
+	go func() {
+		runtime.LockOSThread()
+		var n int
+		for i := 0; i < 2000; i++ {
+			n += unix.Getpid()
+		}
+		done <- n
+	}()
 	var sink int
 	for i := 0; i < 2000; i++ {
 		sink += unix.Getpid()
 	}
+	sink += <-done
 	if sink == 0 {
 		os.Exit(2)
 	}
@@ -137,12 +149,25 @@ func TestLXCPayloadSyscallCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls uint64
+	sawMain, sawOther := false, false
 	for _, m := range metrics {
-		if m.CgroupID == stat.Ino && m.Syscall == uint32(unix.SYS_GETPID) {
-			calls += m.Calls
+		if m.CgroupID != stat.Ino || m.Syscall != uint32(unix.SYS_GETPID) {
+			continue
+		}
+		calls += m.Calls
+		if m.Pid != uint32(cmd.Process.Pid) {
+			t.Fatalf("getpid pid = %d, want process %d", m.Pid, cmd.Process.Pid)
+		}
+		if m.Tid == uint32(cmd.Process.Pid) {
+			sawMain = true
+		} else {
+			sawOther = true
 		}
 	}
 	if calls < 2000 {
 		t.Fatalf("getpid calls in payload cgroup = %d, want at least 2000 (metrics=%d)", calls, len(metrics))
+	}
+	if !sawMain || !sawOther {
+		t.Fatalf("getpid threads: main=%v other=%v", sawMain, sawOther)
 	}
 }

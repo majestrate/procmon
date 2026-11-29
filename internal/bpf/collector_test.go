@@ -24,6 +24,8 @@ func TestCommString(t *testing.T) {
 func TestSumMetric(t *testing.T) {
 	var key monitorMetricKey
 	key.CgroupId = 7
+	key.Pid = 42
+	key.Tid = 99
 	key.SyscallNr = 1
 	key.Comm[0] = 'w'
 	vals := []monitorMetricVal{
@@ -31,7 +33,7 @@ func TestSumMetric(t *testing.T) {
 		{Calls: 3, Errors: 0, TotalNs: 5},
 	}
 	got := sumMetric(key, vals)
-	if got.CgroupID != 7 || got.Syscall != 1 || got.Comm != "w" || got.Calls != 5 || got.Errors != 1 || got.TotalNs != 15 {
+	if got.CgroupID != 7 || got.Pid != 42 || got.Tid != 99 || got.Syscall != 1 || got.Comm != "w" || got.Calls != 5 || got.Errors != 1 || got.TotalNs != 15 {
 		t.Fatalf("sum = %+v", got)
 	}
 }

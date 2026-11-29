@@ -4,12 +4,17 @@ procmon monitors system calls made by processes inside LXC containers for audit 
 
 The eBPF program attaches to the raw syscall tracepoint, which fires for userland entries. A task is counted when a cgroup v2 ancestor is a directory named `lxc.payload.<name>` (LXC's payload cgroup). The innermost matching payload wins, so nested LXC is attributed to the inner container. Docker containers are omitted. `lxc.monitor.*` holds the host-side monitor and is omitted. This build is x86-64 and expects Debian Trixie with cgroup v2.
 
-Aggregates live in a per-CPU kernel hash keyed by container cgroup, process comm, and syscall number. Each flush moves that hash into SQLite and starts a new window. `calls` is the number of entries, `errors` counts returns in [-4095, -1], and `total_ns` is the sum of time spent in the call.
+Aggregates live in a per-CPU kernel hash keyed by container cgroup, process id, thread id, process name, and syscall number. The process id is the thread group id. The thread id is the task's own id. The process name is the comm captured when the call starts, and it stays in the key so a rename does not merge two names. Each flush moves that hash into SQLite and starts a new window. `calls` is the number of entries, `errors` counts returns in [-4095, -1], and `total_ns` is the sum of time spent in the call.
 
-Times in the database are unix nanoseconds.
+Times in the database are unix nanoseconds. Schema changes are goose migrations in `internal/store/migrations`. The daemon applies them when it opens the database. `procmon-api` does not migrate.
+
+Runtime SQL is an embedded file, one statement per file, prepared when that database is opened. Collector statements are `internal/store/sql/write`, prepared by `store.Open` after the migrations. Reader statements are `internal/store/sql/read`: `table_exists` is prepared first, and the other statements are prepared after `syscall_stats` and `pid_comm` exist. OAuth schema is `internal/oauth/sql/schema`, executed on open, and client queries are `internal/oauth/sql/query`. Connection pragmas are SQLite DSN `_pragma` parameters. Opening the database fails when the files in a directory and the names the code prepares are not the same set. Goose migrations are not prepared.
+
+`pid_comm` is the intersection of process id, thread id, and the comm captured for that thread. One process has many threads, one thread can be observed under more than one name, and one name is shared by many threads. `syscall_stats` references `pid_comm` instead of storing the name itself. A null `pid` is a row migrated from a database that did not record process ids. A null `tid` is a row migrated from a database that did not record thread ids.
 
 ```
-syscall_stats(window_start, window_end, container, cgroup_id, comm,
+pid_comm(id, pid, tid, comm)
+syscall_stats(window_start, window_end, container, cgroup_id, pid_comm_id,
               syscall_nr, syscall_name, calls, errors, total_ns)
 collector_flushes(window_start, window_end, container_count, row_count,
                   calls, errors, dropped, walks)
@@ -21,10 +26,12 @@ Example, totals for the last hour:
 
 ```
 sqlite3 /var/lib/procmon/metrics.db \
-  "SELECT container, syscall_name, SUM(calls) AS calls, SUM(errors) AS errors
-   FROM syscall_stats
-   WHERE window_end > (strftime('%s','now') - 3600) * 1000000000
-   GROUP BY container, syscall_name
+  "SELECT s.container, p.pid, p.tid, p.comm, s.syscall_name,
+          SUM(s.calls) AS calls, SUM(s.errors) AS errors
+   FROM syscall_stats AS s
+   JOIN pid_comm AS p ON p.id = s.pid_comm_id
+   WHERE s.window_end > (strftime('%s','now') - 3600) * 1000000000
+   GROUP BY s.container, p.pid, p.tid, p.comm, s.syscall_name
    ORDER BY calls DESC;"
 ```
 
@@ -37,7 +44,7 @@ make build            # generate, then go run ./cmd/build
 sudo make install
 ```
 
-The release version is the variable in `internal/version/version.go`. `make build VERSION=0.3.0-dev.g0123456789ab` replaces it for that build. CI branch builds set `<version>-dev.g<12-char git hash>` that way. Tag builds leave the variable alone. `.github/workflows/setup.yml` checks out the repo and installs Go, clang, and the eBPF headers. The unit-test, branch, and tag workflows call it. `.github/workflows/test.yml` runs the unit tests; the branch and tag package workflows call it and build only after it passes. Pull requests run the unit tests on their own. The man page source is the Go template `contrib/man/procmon.8.tmpl`. The daemon needs `CAP_BPF`, `CAP_PERFMON`, `CAP_SYS_ADMIN`, and permission to read cgroupfs. The systemd unit grants those to root. On a Debian kernel, `kernel.perf_event_paranoid` above 2 allows `perf_event_open` of a tracepoint for a process that holds `CAP_SYS_ADMIN`.
+The release version is the variable in `internal/version/version.go`. `make build VERSION=0.3.0-dev.g0123456789ab` replaces it for that build. CI branch builds set `<version>-dev.g<12-char git hash>` that way. Tag builds leave the variable alone. `.github/workflows/setup.yml` checks out the repo and installs Go, clang, and the eBPF headers. The unit-test, branch, and tag workflows call it. `.github/workflows/test.yml` runs the unit tests; the branch and tag package workflows call it and build only after it passes. Pull requests run the unit tests on their own. The man page sources are the Go templates `contrib/man/procmon.8.tmpl`, `contrib/man/procmon-api.1.tmpl`, `contrib/man/procmon-api.8.tmpl`, `contrib/man/procmon.5.tmpl`, and `contrib/man/procmon-agents.7.tmpl`. `procmon(8)` is the collector, `procmon-api(1)` is the command, `procmon-api(8)` is the HTTP service, `procmon(5)` is the metrics database, and `procmon-agents(7)` is the agent-facing description. The daemon needs `CAP_BPF`, `CAP_PERFMON`, `CAP_SYS_ADMIN`, and permission to read cgroupfs. The systemd unit grants those to root. On a Debian kernel, `kernel.perf_event_paranoid` above 2 allows `perf_event_open` of a tracepoint for a process that holds `CAP_SYS_ADMIN`.
 
 Configuration is a TOML file, by default `/etc/procmon/procmon.toml`. An example is `contrib/procmon.toml`.
 
@@ -107,4 +114,4 @@ curl https://procmon.example/.well-known/oauth-authorization-server/procmon
 
 The same paths are on the unix socket. Metadata still names `base_url`, not the socket.
 
-`since` and `until` are RFC3339 timestamps, or a Go duration such as `1h` meaning that far before now. `until` is exclusive. `since=1h` matches the last hour.
+`since` and `until` are RFC3339 timestamps, or a Go duration such as `1h` meaning that far before now. `until` is exclusive. `since=1h` matches the last hour. `GET /v1/syscall-stats` also accepts `pid`, `tid`, and `comm`. `pid` is the thread group id, `tid` is the thread id, and `comm` is the name from `pid_comm`. A row recorded before process ids were collected has a null `pid`. A row recorded before thread ids were collected has a null `tid`.

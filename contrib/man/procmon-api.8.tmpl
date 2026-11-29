@@ -1,0 +1,248 @@
+.TH PROCMON-API 8 "29 November 2026" "procmon {{.Version}}" "System Administration Utilities"
+.SH NAME
+procmon-api \- serve procmon syscall statistics over HTTP
+.SH SYNOPSIS
+.B procmon-api
+[\-config \fIpath\fR]
+.PP
+.B procmon-api
+[\-config \fIpath\fR]
+.B client add
+[\fIid\fR]
+.PP
+.B procmon-api
+[\-config \fIpath\fR]
+.B client list
+.PP
+.B procmon-api
+[\-config \fIpath\fR]
+.B client remove
+.I id
+.SH DESCRIPTION
+.B procmon-api
+reads the SQLite database written by
+.BR procmon (8)
+and serves it over HTTP on a unix socket.
+It does not terminate TLS.
+A TLS terminator proxies to the socket and forwards the
+.B base_url
+path unchanged.
+The command, its client subcommands, and example requests are described in
+.BR procmon-api (1).
+The same paths are available on the socket.
+Metadata still names
+.BR base_url ,
+not the socket.
+.PP
+This process does not migrate the database.
+.B procmon
+applies schema migrations when it opens the database.
+See
+.BR procmon (5).
+.B procmon.target
+starts
+.B procmon.service
+and
+.BR procmon-api.service .
+.PP
+OAuth client ids and secret hashes live in a second SQLite database used
+only by this process.
+The secret is printed once, when the client is added.
+The database keeps an Argon2i hash of it.
+An empty client database rejects every token request until a client is added.
+Removing a client rejects that client's outstanding tokens.
+On first start the process writes an RSA signing key beside the metrics
+database, mode 0600.
+.SH OPTIONS
+.TP
+.BI \-config \ path
+TOML configuration file.
+The default is
+.BR /etc/procmon/api.toml .
+.SH COMMANDS
+These commands use the configuration file and do not serve HTTP.
+.TP
+.B client add
+Insert a client and print
+.B client_id
+and
+.B client_secret
+on stdout.
+The id may be omitted and is then generated.
+An id is 1 to 128 characters from letters, digits, period, underscore, and hyphen.
+.TP
+.B client list
+Print client ids and creation times.
+Secrets are not included.
+.TP
+.BI "client remove " id
+Delete a client.
+.SH CONFIGURATION
+The file is TOML.
+Unknown keys are rejected.
+.B base_url
+is required.
+Other omitted keys use the defaults below.
+Durations use Go's syntax, for example
+.BR 1h .
+.TP
+.B base_url
+Public https URL of this API, as reached through the TLS terminator.
+A path on that URL is the prefix for every route.
+The normalized URL is the token
+.B iss
+and
+.BR aud .
+.TP
+.B listen
+Absolute unix socket path.
+The default is
+.BR /run/procmon/api.sock .
+.TP
+.B listen_mode
+Socket mode, as an octal string.
+It must include owner read and write.
+The default is
+.BR 0660 .
+.TP
+.B listen_group
+Group that may connect to the socket, normally the TLS terminator's group.
+.TP
+.B db
+Metrics database path.
+The default is
+.BR /var/lib/procmon/metrics.db .
+The format is described in
+.BR procmon (5).
+.TP
+.B clients_db
+OAuth client database.
+The default is
+.B oauth.db
+in the same directory as
+.BR db .
+.TP
+.B signing_key
+RSA signing key path.
+The default is
+.B oauth-signing.pem
+in the same directory as
+.BR db .
+.TP
+.B token_ttl
+Access-token lifetime, from
+.B 1s
+to
+.BR 24h .
+The default is
+.BR 1h .
+.TP
+.B debug
+Log at debug level.
+The default is false.
+.SH HTTP
+With
+.B base_url
+.BR https://procmon.example/procmon ,
+the routes are:
+.TP
+.B POST /procmon/oauth/token
+.B client_credentials
+grant.
+The client authenticates with HTTP Basic or with
+.B client_id
+and
+.B client_secret
+in the form body.
+.TP
+.B GET /.well-known/oauth-authorization-server/procmon
+Authorization-server metadata.
+Unauthenticated.
+.TP
+.B GET /procmon/oauth/jwks
+Signing keys.
+Unauthenticated.
+.TP
+.B GET /procmon/openapi.json
+OpenAPI document.
+Unauthenticated.
+.TP
+.B GET /procmon/v1/syscall-stats
+Aggregated syscall counts.
+Requires the bearer token.
+.TP
+.B GET /procmon/v1/flushes
+Collector flush windows.
+Requires the bearer token.
+.TP
+.B GET /procmon/v1/syscalls
+Assigned x86-64 syscall numbers and names.
+Numbers the ABI never assigned are omitted.
+Requires the bearer token.
+.PP
+.B since
+and
+.B until
+are RFC3339 timestamps, or a Go duration such as
+.B 1h
+meaning that far before now.
+.B until
+is exclusive.
+.B since=1h
+matches the last hour.
+.B limit
+is from 1 to 10000 and defaults to 1000.
+.B syscall-stats
+also accepts
+.BR container ,
+.BR pid ,
+.BR tid ,
+.BR comm ,
+and
+.BR syscall .
+.B pid
+is the thread-group id and
+.B tid
+is the thread id.
+A row recorded before process ids were collected has a null
+.BR pid .
+A row recorded before thread ids were collected has a null
+.BR tid .
+.SH SIGNALS
+.TP
+.B SIGHUP
+Reread the configuration file and apply it.
+If the file cannot be read or the configuration cannot be applied, the
+running configuration is left unchanged.
+.TP
+.BR SIGINT ", " SIGTERM
+Close the socket and exit.
+.SH FILES
+.TP
+.I /etc/procmon/api.toml
+Configuration file.
+.TP
+.I /usr/lib/systemd/system/procmon-api.service
+systemd unit.
+.TP
+.I /run/procmon/api.sock
+Default HTTP socket.
+.TP
+.I /var/lib/procmon/metrics.db
+Metrics database.
+See
+.BR procmon (5).
+.TP
+.I /var/lib/procmon/oauth.db
+OAuth client database.
+.TP
+.I /var/lib/procmon/oauth-signing.pem
+RSA signing key.
+.SH SEE ALSO
+.BR procmon-api (1),
+.BR procmon (8),
+.BR procmon (5),
+.BR procmon-agents (7),
+.BR systemd (1)
+.SH AUTHOR
+Jeff Becker <jeff@lokinet.io>

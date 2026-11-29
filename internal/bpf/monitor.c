@@ -9,6 +9,9 @@
 // picks the innermost watched id so nested LXC is attributed to the inner
 // container. Docker and lxc.monitor.* are never inserted, so they contribute
 // nothing. Counts live in a per-CPU hash until userspace drains them.
+// The hash key is the payload cgroup, the thread group id (userspace pid),
+// the thread id, the comm captured at entry, and the syscall number.
+// comm stays in the key so a rename does not merge two names into one total.
 
 #include <linux/bpf.h>
 #include <linux/types.h>
@@ -28,6 +31,8 @@
 
 struct metric_key {
 	__u64 cgroup_id;
+	__u32 pid;
+	__u32 tid;
 	__u32 syscall_nr;
 	__u32 pad;
 	char comm[TASK_COMM_LEN];
@@ -42,6 +47,8 @@ struct metric_val {
 struct inflight_val {
 	__u64 start_ns;
 	__u64 cgroup_id;
+	__u32 pid;
+	__u32 tid;
 	__u32 syscall_nr;
 	__u32 pad;
 	char comm[TASK_COMM_LEN];
@@ -100,7 +107,7 @@ struct {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
-	__uint(max_entries, 131072);
+	__uint(max_entries, 262144);
 	__type(key, struct metric_key);
 	__type(value, struct metric_val);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -197,6 +204,8 @@ static __always_inline void metric_from(const struct inflight_val *inf,
 	struct metric_key key = {};
 
 	key.cgroup_id = inf->cgroup_id;
+	key.pid = inf->pid;
+	key.tid = inf->tid;
 	key.syscall_nr = inf->syscall_nr;
 	__builtin_memcpy(key.comm, inf->comm, TASK_COMM_LEN);
 	bump_metric(&key, calls, errors, total_ns);
@@ -219,6 +228,10 @@ int trace_enter(struct sys_enter_ctx *ctx)
 	pid_tgid = bpf_get_current_pid_tgid();
 	inf.start_ns = bpf_ktime_get_ns();
 	inf.cgroup_id = cg;
+	/* High half is the thread group id, which userspace calls the pid.
+	 * Low half is the thread id. */
+	inf.pid = pid_tgid >> 32;
+	inf.tid = (__u32)pid_tgid;
 	inf.syscall_nr = (__u32)ctx->id;
 	bpf_get_current_comm(inf.comm, sizeof(inf.comm));
 	bpf_map_update_elem(&inflight, &pid_tgid, &inf, BPF_ANY);
@@ -245,6 +258,8 @@ int trace_exit(struct sys_exit_ctx *ctx)
 
 	copy.start_ns = inf->start_ns;
 	copy.cgroup_id = inf->cgroup_id;
+	copy.pid = inf->pid;
+	copy.tid = inf->tid;
 	copy.syscall_nr = inf->syscall_nr;
 	__builtin_memcpy(copy.comm, inf->comm, TASK_COMM_LEN);
 	bpf_map_delete_elem(&inflight, &pid_tgid);

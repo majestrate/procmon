@@ -50,20 +50,56 @@ func TestRenderManInjectsVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := os.ReadFile(filepath.Join(root, manTemplate))
-	if err != nil {
-		t.Fatal(err)
+	for _, page := range manPages {
+		src, err := os.ReadFile(filepath.Join(root, page.template))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rendered, err := renderMan(page.template, string(src), versions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(rendered, "{{") || strings.Contains(rendered, "@VERSION@") {
+			t.Fatalf("%s still has a version placeholder:\n%s", page.template, firstLine(rendered))
+		}
+		want := `procmon ` + version.Version
+		if !strings.Contains(firstLine(rendered), want) {
+			t.Fatalf("%s line %q does not contain %q", page.template, firstLine(rendered), want)
+		}
+		switch page.file {
+		case "dist/procmon.8":
+			if strings.Contains(rendered, ".SH DATABASE") {
+				t.Fatal("database section still in procmon(8)")
+			}
+		case "dist/procmon-api.1":
+			if !strings.Contains(rendered, "client add") || !strings.Contains(rendered, "oauth/token") {
+				t.Fatal("procmon-api(1) lost the command examples")
+			}
+		case "dist/procmon-api.8":
+			if !strings.Contains(rendered, "base_url") || !strings.Contains(rendered, "client add") {
+				t.Fatal("procmon-api(8) lost the API configuration")
+			}
+		case "dist/procmon.5":
+			if !strings.Contains(rendered, "pid_comm") {
+				t.Fatal("procmon(5) lost the schema")
+			}
+		case "dist/procmon-agents.7":
+			if !strings.Contains(rendered, "internal/store/sql/write") {
+				t.Fatal("procmon-agents(7) lost the embedded SQL layout")
+			}
+		}
 	}
-	page, err := renderMan(string(src), versions())
-	if err != nil {
-		t.Fatal(err)
+}
+
+func TestPackageInstallsManPages(t *testing.T) {
+	got := map[string]bool{}
+	for _, content := range packageInfo().Contents {
+		got[content.Destination] = true
 	}
-	if strings.Contains(page, "{{") || strings.Contains(page, "@VERSION@") {
-		t.Fatalf("man page still has a version placeholder:\n%s", firstLine(page))
-	}
-	want := `procmon ` + version.Version
-	if !strings.Contains(firstLine(page), want) {
-		t.Fatalf("man page line %q does not contain %q", firstLine(page), want)
+	for _, page := range manPages {
+		if !got[page.dest] {
+			t.Fatalf("package missing %s", page.dest)
+		}
 	}
 }
 

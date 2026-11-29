@@ -15,6 +15,14 @@ func TestClientsStoreHashes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	if len(c.stmts) != len(schemaQueries)+len(clientQueries) {
+		t.Fatalf("prepared %d statements, want %d", len(c.stmts), len(schemaQueries)+len(clientQueries))
+	}
+	for _, name := range append(append([]string{}, schemaQueries...), clientQueries...) {
+		if _, err := c.stmts.Get(name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	fi, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)

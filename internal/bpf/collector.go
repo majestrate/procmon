@@ -17,11 +17,14 @@ const (
 	counterWalks   = 2
 )
 
-// Metric is one drained aggregate: a container cgroup, a process name, and a
-// syscall number. Calls is the number of entries. Errors counts returns in
-// [-4095, -1]. TotalNs is the sum of time spent inside those calls.
+// Metric is one drained aggregate: a container cgroup, a process id, a
+// thread id, the name captured for that thread, and a syscall number.
+// Pid is the thread group id. Calls is the number of entries. Errors counts
+// returns in [-4095, -1]. TotalNs is the sum of time spent inside those calls.
 type Metric struct {
 	CgroupID uint64
+	Pid      uint32
+	Tid      uint32
 	Comm     string
 	Syscall  uint32
 	Calls    uint64
@@ -221,6 +224,8 @@ func (c *Collector) readCounters() (Counters, error) {
 func sumMetric(key monitorMetricKey, vals []monitorMetricVal) Metric {
 	m := Metric{
 		CgroupID: key.CgroupId,
+		Pid:      key.Pid,
+		Tid:      key.Tid,
 		Comm:     commString(key.Comm),
 		Syscall:  key.SyscallNr,
 	}

@@ -1,4 +1,4 @@
-.TH PROCMON 8 "28 November 2026" "procmon {{.Version}}" "System Administration Utilities"
+.TH PROCMON 8 "29 November 2026" "procmon {{.Version}}" "System Administration Utilities"
 .SH NAME
 procmon \- monitor system calls made by processes inside LXC containers for audit purposes
 .SH SYNOPSIS
@@ -17,7 +17,10 @@ is the host-side monitor and is omitted.
 This build is x86-64.
 .PP
 Aggregates stay in a per-CPU kernel map keyed by container cgroup, process
-comm, and syscall number.
+id, thread id, process name, and syscall number.
+The process id is the thread group id.
+The thread id is the task's own id.
+The process name is the comm captured when the call starts.
 Each flush moves that map into SQLite and starts a new window.
 .B calls
 is the number of entries,
@@ -25,7 +28,8 @@ is the number of entries,
 counts returns in [\-4095, \-1], and
 .B total_ns
 is the sum of time spent in the call.
-Times in the database are unix nanoseconds.
+The database format is described in
+.BR procmon (5).
 .PP
 The daemon needs
 .BR CAP_BPF ,
@@ -137,31 +141,15 @@ Configuration file.
 systemd unit.
 .TP
 .I /var/lib/procmon/metrics.db
-Default SQLite database.
+SQLite database.
+See
+.BR procmon (5).
 Removed on package purge.
-.SH DATABASE
-.EX
-syscall_stats(window_start, window_end, container, cgroup_id, comm,
-              syscall_nr, syscall_name, calls, errors, total_ns)
-collector_flushes(window_start, window_end, container_count, row_count,
-                  calls, errors, dropped, walks)
-.EE
-.PP
-.B dropped
-counts aggregates that did not fit in the kernel map.
-.B walks
-counts cgroup-ancestor walks after a cache miss.
-.PP
-Totals for the last hour:
-.EX
-sqlite3 /var/lib/procmon/metrics.db \\
-  "SELECT container, syscall_name, SUM(calls) AS calls
-   FROM syscall_stats
-   WHERE window_end > (strftime('%s','now') \- 3600) * 1000000000
-   GROUP BY container, syscall_name
-   ORDER BY calls DESC;"
-.EE
 .SH SEE ALSO
+.BR procmon-api (1),
+.BR procmon-api (8),
+.BR procmon (5),
+.BR procmon-agents (7),
 .BR systemd (1),
 .BR cgroups (7)
 .SH AUTHOR

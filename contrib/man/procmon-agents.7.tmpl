@@ -1,0 +1,222 @@
+.TH PROCMON-AGENTS 7 "29 November 2026" "procmon {{.Version}}" "Agents"
+.SH NAME
+procmon-agents \- conventions for agents working on procmon
+.SH DESCRIPTION
+This page is for an agent changing
+.B procmon
+or operating a host where it is installed.
+Administration for a human is
+.BR procmon (8).
+The metrics database format is
+.BR procmon (5).
+.SH SCOPE
+The build is x86-64 and expects cgroup v2.
+Collector, store, API, and eBPF packages are built for linux and amd64.
+A task is counted when a cgroup v2 ancestor is a directory named
+.BR lxc.payload. \fIname\fR.
+The innermost matching payload wins, so nested LXC is attributed to the
+inner container.
+Docker containers are omitted.
+.B lxc.monitor.*
+is the host-side monitor and is omitted.
+The eBPF program attaches to the raw syscall tracepoint, which fires for
+userland entries, and to
+.B sched_process_exit
+so a finished task is dropped.
+.SH METRICS
+Aggregates stay in a per-CPU kernel hash keyed by payload cgroup id,
+thread-group id, thread id, the comm captured when the call starts, and
+the x86-64 syscall number.
+The high half of
+.B bpf_get_current_pid_tgid
+is the thread-group id.
+The low half is the thread id.
+Comm stays in the key so a rename does not merge two names.
+.B calls
+is the number of entries,
+.B errors
+counts returns in [\-4095, \-1], and
+.B total_ns
+is the sum of time spent in the call.
+Times stored in the database are unix nanoseconds.
+.SH SOURCE
+The module path is
+.BR github.com/majestrate/procmon .
+The daemon is
+.BR cmd/procmon .
+The API is
+.BR cmd/procmon-api .
+The eBPF program is
+.BR internal/bpf/monitor.c .
+.B make generate
+rebuilds it.
+.B internal/bpf/monitor_x86_bpfel.o
+is generated.
+Schema migrations are goose SQL in
+.B internal/store/migrations
+and run only from
+.BR store.Open .
+.B procmon-api
+does not migrate.
+It refuses a database that has no
+.B syscall_stats
+or
+.B pid_comm
+table.
+.SH SQL
+Runtime SQL is an embedded file, one statement per file, prepared when
+that database is opened.
+The statement name is the file name without
+.BR .sql .
+Opening the database fails when the files in a directory and the names
+the code prepares are not the same set.
+A statement used inside a transaction is bound with the transaction's
+Stmt method.
+Connection settings are SQLite URI
+.B _pragma
+parameters, so every pooled connection receives them.
+Goose migrations are not prepared.
+Test-only SQL stays in the test.
+.TP
+.B internal/store/sql/write
+Collector statements.
+Prepared by
+.B store.Open
+after migrations.
+.TP
+.B internal/store/sql/read
+Reader statements for
+.BR procmon-api .
+.B table_exists
+is prepared first.
+The other statements are prepared after
+.B syscall_stats
+and
+.B pid_comm
+are present, so a new metrics query can name those tables.
+.B syscall_stats
+and
+.B flushes
+are one statement each.
+Every optional predicate is a flag placeholder and a value placeholder.
+A flag of 0 disables that predicate, so a process id, thread id, or
+timestamp of 0 can still be selected.
+.TP
+.B internal/oauth/sql/schema
+Prepared and executed, in the listed order, before the client queries.
+.TP
+.B internal/oauth/sql/query
+Prepared by
+.B OpenClients
+after the client table exists.
+.SH CONFIGURATION
+The collector reads
+.BR /etc/procmon/procmon.toml .
+The API reads
+.BR /etc/procmon/api.toml .
+Examples in the repository are
+.B contrib/procmon.toml
+and
+.BR contrib/procmon-api.toml .
+Unknown keys are rejected.
+Omitted collector keys default to database
+.BR /var/lib/procmon/metrics.db ,
+flush interval
+.BR 30s ,
+discover interval
+.BR 2s ,
+cgroup root
+.BR /sys/fs/cgroup ,
+payload prefix
+.BR lxc.payload. ,
+retain
+.BR 168h ,
+and vacuum disabled.
+The file installed with the package sets
+.B retain
+to
+.BR 0 ,
+which keeps every row.
+.B vacuum_on_start
+defaults to false.
+A reload does not vacuum again.
+The API listens on a unix socket, by default
+.BR /run/procmon/api.sock ,
+and does not terminate TLS.
+.B base_url
+is the public https URL, including any path prefix, and is the token
+.B iss
+and
+.BR aud .
+.SH API
+.B procmon-api
+reads the metrics database and a separate client database, by default
+.BR /var/lib/procmon/oauth.db .
+Client secrets are stored as Argon2i hashes.
+.B client add
+prints the secret once.
+Data routes require the
+.B client_credentials
+bearer token this process signs.
+With
+.B base_url
+.BR https://procmon.example/procmon ,
+the token endpoint is
+.BR POST\ /procmon/oauth/token ,
+discovery is
+.BR GET\ /.well-known/oauth-authorization-server/procmon ,
+and the data routes are under
+.BR /procmon/v1/ .
+.B since
+and
+.B until
+are RFC3339 timestamps, or a Go duration meaning that far before now.
+.B until
+is exclusive.
+.B pid
+is the thread-group id and
+.B tid
+is the thread id.
+A legacy row can have a null
+.B pid
+or a null
+.BR tid .
+.B GET /v1/syscalls
+returns assigned x86-64 numbers and omits numbers the ABI never assigned.
+.SH BUILD
+Build dependencies are golang-go, clang, llvm, libbpf-dev, and linux-libc-dev.
+.B make test
+generates the eBPF object and runs the unit tests.
+.B make build
+generates the object, then builds both binaries and the Debian package.
+The version is the variable in
+.BR internal/version/version.go .
+.B make build VERSION=\fIstring\fR
+replaces it for that build.
+Tag builds leave the variable alone.
+The man page sources are
+.BR contrib/man/procmon.8.tmpl ,
+.BR contrib/man/procmon-api.1.tmpl ,
+.BR contrib/man/procmon-api.8.tmpl ,
+.BR contrib/man/procmon.5.tmpl ,
+and
+.BR contrib/man/procmon-agents.7.tmpl .
+The daemon needs
+.BR CAP_BPF ,
+.BR CAP_PERFMON ,
+.BR CAP_SYS_ADMIN ,
+and permission to read cgroupfs.
+On a Debian kernel,
+.B kernel.perf_event_paranoid
+above 2 allows
+.BR perf_event_open (2)
+of a tracepoint for a process that holds
+.BR CAP_SYS_ADMIN .
+The BPF integration test skips unless it runs as root.
+.SH SEE ALSO
+.BR procmon (8),
+.BR procmon-api (1),
+.BR procmon-api (8),
+.BR procmon (5)
+.SH AUTHOR
+Jeff Becker <jeff@lokinet.io>
