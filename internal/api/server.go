@@ -1,4 +1,4 @@
-//go:build linux && amd64
+//go:build linux && (amd64 || arm64)
 
 // Package api serves procmon SQLite stats over HTTP on a unix socket.
 // TLS is left to the proxy in front of that socket. This process is the
@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/majestrate/procmon/internal/arch"
 	"github.com/majestrate/procmon/internal/oauth"
 	"github.com/majestrate/procmon/internal/store"
 	"github.com/majestrate/procmon/internal/syscalls"
@@ -60,6 +61,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET "+s.oauth.Path("/v1/syscall-stats"), s.authed(http.HandlerFunc(s.serveStats)))
 	mux.Handle("GET "+s.oauth.Path("/v1/flushes"), s.authed(http.HandlerFunc(s.serveFlushes)))
 	mux.Handle("GET "+s.oauth.Path("/v1/syscalls"), s.authed(http.HandlerFunc(s.serveSyscalls)))
+	mux.Handle("GET "+s.oauth.Path("/v1/arch"), s.authed(http.HandlerFunc(s.serveArch)))
 	return mux
 }
 
@@ -137,6 +139,16 @@ func (s *Server) serveSyscalls(w http.ResponseWriter, r *http.Request) {
 		out = append(out, syscallJSON{SyscallNr: e.Nr, SyscallName: e.Name})
 	}
 	writeJSON(w, http.StatusOK, syscallsResponse{Syscalls: out})
+}
+
+func (s *Server) serveArch(w http.ResponseWriter, r *http.Request) {
+	info, err := arch.Current()
+	if err != nil {
+		slog.Error("host architecture", "err", err)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "architecture unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (s *Server) serveFlushes(w http.ResponseWriter, r *http.Request) {

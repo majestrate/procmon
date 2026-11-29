@@ -13,7 +13,10 @@
 Description=procmon HTTP API
 PartOf=procmon.target
 After=procmon.service
-ConditionArchitecture=x86-64
+# The pipe makes these triggering conditions, so either machine matches.
+# systemd names the aarch64 machine arm64.
+ConditionArchitecture=|x86-64
+ConditionArchitecture=|arm64
 ConditionPathExists=/etc/procmon/api.toml
 
 [Service]

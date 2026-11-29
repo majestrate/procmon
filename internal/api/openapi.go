@@ -1,4 +1,4 @@
-//go:build linux && amd64
+//go:build linux && (amd64 || arm64)
 
 package api
 
@@ -57,7 +57,7 @@ func (s *Server) openAPIDoc() map[string]any {
 			}),
 		},
 		s.oauth.Path("/v1/syscalls"): map[string]any{
-			"get": operation("listSyscalls", "x86-64 syscall numbers and names", nil, bearer, map[string]any{
+			"get": operation("listSyscalls", "Syscall numbers and names for this process", nil, bearer, map[string]any{
 				"application/json": map[string]any{
 					"schema": map[string]any{
 						"type": "object",
@@ -69,6 +69,13 @@ func (s *Server) openAPIDoc() map[string]any {
 						},
 						"required": []string{"syscalls"},
 					},
+				},
+			}),
+		},
+		s.oauth.Path("/v1/arch"): map[string]any{
+			"get": operation("getHostArch", "Architecture of this process", nil, bearer, map[string]any{
+				"application/json": map[string]any{
+					"schema": map[string]any{"$ref": "#/components/schemas/HostArch"},
 				},
 			}),
 		},
@@ -136,6 +143,14 @@ func (s *Server) openAPIDoc() map[string]any {
 						"syscall_nr":   map[string]any{"type": "integer"},
 						"syscall_name": map[string]any{"type": "string"},
 					},
+				},
+				"HostArch": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"machine": map[string]any{"type": "string", "description": "kernel name of this process, x86_64 or aarch64"},
+						"goarch":  map[string]any{"type": "string", "description": "Go and Debian name of that machine, amd64 or arm64"},
+					},
+					"required": []string{"machine", "goarch"},
 				},
 				"Flush": map[string]any{
 					"type": "object",

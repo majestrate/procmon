@@ -1,14 +1,16 @@
 # Debian Trixie build dependencies: golang-go clang llvm libbpf-dev linux-libc-dev
-# Runtime: x86-64, cgroup v2, CAP_BPF, CAP_PERFMON.
+# Runtime: x86-64 or aarch64, cgroup v2, CAP_BPF, CAP_PERFMON.
+# Go and Debian call the aarch64 machine arm64. The package architecture follows
+# this machine. CI builds once on an x86_64 runner and once on an aarch64 runner.
 #
-# make generate builds the eBPF object.
+# make generate builds both eBPF objects.
 # go run ./cmd/build builds the binaries, renders the man pages, and
 # writes the Debian package.
 # VERSION, when set, replaces internal/version.Version for that build.
 # CI dev packages use <version>-dev.g<git hash>.
 
 GOOS := linux
-GOARCH := amd64
+GOARCH ?= $(shell go env GOARCH)
 export GOOS GOARCH
 export CGO_ENABLED := 0
 
@@ -42,7 +44,7 @@ test: generate
 	go test ./...
 
 clean:
-	rm -fv internal/bpf/monitor_x86_bpfel.o
+	rm -fv internal/bpf/monitor_x86_bpfel.o internal/bpf/monitor_arm64_bpfel.o
 	go clean ./...
 
 install: build

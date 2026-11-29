@@ -1,4 +1,4 @@
-//go:build linux && amd64
+//go:build linux && (amd64 || arm64)
 
 // Package oauth is the OAuth 2.0 authorization server built into procmon-api.
 // It issues client-credentials JWTs and checks them on the data routes.

@@ -2,7 +2,7 @@
 
 procmon monitors system calls made by processes inside LXC containers for audit purposes and writes the totals to SQLite.
 
-The eBPF program attaches to the raw syscall tracepoint, which fires for userland entries. A task is counted when a cgroup v2 ancestor is a directory named `lxc.payload.<name>` (LXC's payload cgroup). The innermost matching payload wins, so nested LXC is attributed to the inner container. Docker containers are omitted. `lxc.monitor.*` holds the host-side monitor and is omitted. This build is x86-64 and expects Debian Trixie with cgroup v2.
+The eBPF program attaches to the raw syscall tracepoint, which fires for userland entries. A task is counted when a cgroup v2 ancestor is a directory named `lxc.payload.<name>` (LXC's payload cgroup). The innermost matching payload wins, so nested LXC is attributed to the inner container. Docker containers are omitted. `lxc.monitor.*` holds the host-side monitor and is omitted. Packages are built for x86-64 and aarch64 and expect Debian Trixie with cgroup v2. Go and Debian call the aarch64 machine arm64. The kernel name is aarch64. amd64 uses the x86-64 syscall table. arm64 uses the aarch64 table.
 
 Aggregates live in a per-CPU kernel hash keyed by container cgroup, process id, thread id, process name, and syscall number. The process id is the thread group id. The thread id is the task's own id. The process name is the comm captured when the call starts, and it stays in the key so a rename does not merge two names. Each flush moves that hash into SQLite and starts a new window. `calls` is the number of entries, `errors` counts returns in [-4095, -1], and `total_ns` is the sum of time spent in the call.
 
@@ -39,12 +39,12 @@ Build (Debian Trixie packages: golang-go, clang, libbpf-dev, linux-libc-dev):
 
 ```
 make generate
-go run ./cmd/build    # bin/procmon, bin/procmon-api, and dist/procmon_<version>-1_amd64.deb
+go run ./cmd/build    # bin/procmon, bin/procmon-api, and dist/procmon_<version>-1_<arch>.deb
 make build            # generate, then go run ./cmd/build
 sudo make install
 ```
 
-The release version is the variable in `internal/version/version.go`. `make build VERSION=0.3.0-dev.g0123456789ab` replaces it for that build. CI branch builds set `<version>-dev.g<12-char git hash>` that way. Tag builds leave the variable alone. `.github/workflows/setup.yml` checks out the repo and installs Go, clang, and the eBPF headers. The unit-test, branch, and tag workflows call it. `.github/workflows/test.yml` runs the unit tests; the branch and tag package workflows call it and build only after it passes. Pull requests run the unit tests on their own. The man page sources are the Go templates `contrib/man/procmon.8.tmpl`, `contrib/man/procmon-api.1.tmpl`, `contrib/man/procmon-api.8.tmpl`, `contrib/man/procmon.5.tmpl`, and `contrib/man/procmon-agents.7.tmpl`. `procmon(8)` is the collector, `procmon-api(1)` is the command, `procmon-api(8)` is the HTTP service, `procmon(5)` is the metrics database, and `procmon-agents(7)` is the agent-facing description. The daemon needs `CAP_BPF`, `CAP_PERFMON`, `CAP_SYS_ADMIN`, and permission to read cgroupfs. The systemd unit grants those to root. On a Debian kernel, `kernel.perf_event_paranoid` above 2 allows `perf_event_open` of a tracepoint for a process that holds `CAP_SYS_ADMIN`.
+The release version is the variable in `internal/version/version.go`. `make build VERSION=0.3.0-dev.g0123456789ab` replaces it for that build. CI branch builds set `<version>-dev.g<12-char git hash>` that way. Tag builds leave the variable alone. `.github/workflows/setup.yml` checks out the repo and installs Go, clang, and the eBPF headers. It runs on `ubuntu-24.04` (x86_64) and `ubuntu-24.04-arm` (aarch64). The unit-test, branch, and tag workflows call it, so each of those runs on both machines. `.github/workflows/test.yml` runs the unit tests; the branch and tag package workflows call it and build only after it passes. Pull requests run the unit tests on their own. `make generate` writes `internal/bpf/monitor_x86_bpfel.o` and `internal/bpf/monitor_arm64_bpfel.o`. The package filename uses the Debian architecture of the machine that built it, `amd64` or `arm64`. The man page sources are the Go templates `contrib/man/procmon.8.tmpl`, `contrib/man/procmon-api.1.tmpl`, `contrib/man/procmon-api.8.tmpl`, `contrib/man/procmon.5.tmpl`, and `contrib/man/procmon-agents.7.tmpl`. `procmon(8)` is the collector, `procmon-api(1)` is the command, `procmon-api(8)` is the HTTP service, `procmon(5)` is the metrics database, and `procmon-agents(7)` is the agent-facing description. The daemon needs `CAP_BPF`, `CAP_PERFMON`, `CAP_SYS_ADMIN`, and permission to read cgroupfs. The systemd unit grants those to root. On a Debian kernel, `kernel.perf_event_paranoid` above 2 allows `perf_event_open` of a tracepoint for a process that holds `CAP_SYS_ADMIN`. Both units set `ConditionArchitecture=|x86-64` and `ConditionArchitecture=|arm64`. The pipe marks those conditions as alternatives. systemd names the aarch64 machine arm64.
 
 Configuration is a TOML file, by default `/etc/procmon/procmon.toml`. An example is `contrib/procmon.toml`.
 
@@ -81,7 +81,7 @@ token_ttl = "1h"
 
 `listen_group` is the TLS terminator's group, so it can connect to the socket. On first start the process writes an RSA signing key beside the metrics database, mode `0600`. OAuth client ids and secret hashes live in `clients_db`, a SQLite database used only by this process. The secret is printed once, when the client is added. The database keeps an Argon2i hash of it, with a random salt. With an empty client database every token request fails until a client is added. Removing a client rejects that client's outstanding tokens.
 
-With that `base_url`, the token endpoint is `POST /procmon/oauth/token` and the discovery document is `GET /.well-known/oauth-authorization-server/procmon`. `GET /procmon/openapi.json` and `GET /procmon/oauth/jwks` are unauthenticated. Data routes require the bearer token from the `client_credentials` grant. `GET /procmon/v1/syscalls` returns the assigned x86-64 syscall numbers and names. Numbers the ABI never assigned are omitted.
+With that `base_url`, the token endpoint is `POST /procmon/oauth/token` and the discovery document is `GET /.well-known/oauth-authorization-server/procmon`. `GET /procmon/openapi.json` and `GET /procmon/oauth/jwks` are unauthenticated. Data routes require the bearer token from the `client_credentials` grant. `GET /procmon/v1/syscalls` returns the syscall numbers and names assigned by the ABI of this process, x86-64 or aarch64. Numbers that ABI leaves unassigned are omitted. `GET /procmon/v1/arch` returns `machine` (`x86_64` or `aarch64`) and `goarch` (`amd64` or `arm64`) for this process.
 
 The process has to be able to read the metrics database directory and the client database directory. SQLite's WAL mode uses files next to each database.
 
@@ -107,6 +107,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 curl -H "Authorization: Bearer $TOKEN" \
   https://procmon.example/procmon/v1/syscalls
+
+curl -H "Authorization: Bearer $TOKEN" \
+  https://procmon.example/procmon/v1/arch
 
 curl https://procmon.example/procmon/openapi.json
 curl https://procmon.example/.well-known/oauth-authorization-server/procmon

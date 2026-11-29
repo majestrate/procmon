@@ -1,4 +1,4 @@
-//go:build linux && amd64
+//go:build linux && (amd64 || arm64)
 
 // procmon-api serves procmon's SQLite stats on a unix socket.
 // A TLS terminator proxies to that socket. Configuration is a TOML file.

@@ -1,4 +1,4 @@
-//go:build linux && amd64
+//go:build linux && (amd64 || arm64)
 
 package api
 
@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,20 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	}
 	if sec, _ := syscallOp["security"].([]any); len(sec) != 1 {
 		t.Fatalf("syscalls security = %#v", syscallOp["security"])
+	}
+	archOp := paths["/stats/v1/arch"].(map[string]any)["get"].(map[string]any)
+	if archOp["operationId"] != "getHostArch" {
+		t.Fatalf("arch operation = %#v", archOp)
+	}
+	if sec, _ := archOp["security"].([]any); len(sec) != 1 {
+		t.Fatalf("arch security = %#v", archOp["security"])
+	}
+	hostArch := comps["schemas"].(map[string]any)["HostArch"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := hostArch["machine"]; !ok {
+		t.Fatal("openapi HostArch has no machine")
+	}
+	if _, ok := hostArch["goarch"]; !ok {
+		t.Fatal("openapi HostArch has no goarch")
 	}
 	servers := doc["servers"].([]any)
 	if servers[0].(map[string]any)["url"] != "https://procmon.example" {
@@ -245,20 +260,59 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	if err := json.Unmarshal(tableRec.Body.Bytes(), &table); err != nil {
 		t.Fatal(err)
 	}
-	if len(table.Syscalls) == 0 || table.Syscalls[0].Nr != 0 || table.Syscalls[0].Name != "read" {
+	wantFirst, wantGetpid, gap := hostSyscallChecks()
+	if len(table.Syscalls) == 0 || table.Syscalls[0].Nr != 0 || table.Syscalls[0].Name != wantFirst {
 		t.Fatalf("syscalls start = %+v", table.Syscalls[:1])
 	}
 	foundGetpid := false
 	for _, e := range table.Syscalls {
-		if e.Nr == 39 && e.Name == "getpid" {
+		if e.Nr == wantGetpid && e.Name == "getpid" {
 			foundGetpid = true
 		}
-		if e.Nr == 337 {
-			t.Fatal("unassigned number 337 is in the response")
+		if e.Nr == gap {
+			t.Fatalf("unassigned number %d is in the response", gap)
 		}
 	}
 	if !foundGetpid {
 		t.Fatal("getpid missing from syscalls")
+	}
+
+	noArch := httptest.NewRecorder()
+	h.ServeHTTP(noArch, httptest.NewRequest(http.MethodGet, "/stats/v1/arch", nil))
+	if noArch.Code != http.StatusUnauthorized {
+		t.Fatalf("arch missing token status = %d", noArch.Code)
+	}
+	archReq := httptest.NewRequest(http.MethodGet, "/stats/v1/arch", nil)
+	archReq.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	archRec := httptest.NewRecorder()
+	h.ServeHTTP(archRec, archReq)
+	if archRec.Code != http.StatusOK {
+		t.Fatalf("arch status = %d body %s", archRec.Code, archRec.Body.Bytes())
+	}
+	var host struct {
+		Machine string `json:"machine"`
+		GoArch  string `json:"goarch"`
+	}
+	if err := json.Unmarshal(archRec.Body.Bytes(), &host); err != nil {
+		t.Fatal(err)
+	}
+	wantMachine := "x86_64"
+	if runtime.GOARCH == "arm64" {
+		wantMachine = "aarch64"
+	}
+	if host.Machine != wantMachine || host.GoArch != runtime.GOARCH {
+		t.Fatalf("arch = %+v, want machine %s goarch %s", host, wantMachine, runtime.GOARCH)
+	}
+}
+
+// hostSyscallChecks is the ABI of this process: the first assigned name,
+// the getpid number, and one number that ABI leaves unassigned.
+func hostSyscallChecks() (first string, getpid, gap uint32) {
+	switch runtime.GOARCH {
+	case "arm64":
+		return "io_setup", 172, 295
+	default:
+		return "read", 39, 337
 	}
 }
 

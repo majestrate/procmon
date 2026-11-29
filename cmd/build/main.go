@@ -35,7 +35,7 @@ procmon attaches an eBPF program to the raw syscall tracepoint and monitors
 calls from processes whose cgroup v2 ancestor is an LXC payload directory
 named lxc.payload.<name>. The innermost match wins, so nested LXC is
 attributed to the inner container. Docker and lxc.monitor.* are omitted.
-This package is built for x86-64 and cgroup v2.
+This package is built for %s and cgroup v2.
 
 Counts stay in a per-CPU kernel map until each flush writes them to
 SQLite. The default database is /var/lib/procmon/metrics.db.
@@ -45,9 +45,38 @@ procmon-api serves that database over HTTP on the unix socket
 procmon.target starts the collector and the API.
 `
 
-const bpfObject = "internal/bpf/monitor_x86_bpfel.o"
-
 const changelogTemplate = "packaging/changelog.yaml.tmpl"
+
+// buildTarget is the machine this process is compiling for.
+// debArch is the Debian package architecture. machine is the name used
+// in prose: x86-64 or aarch64. Go and Debian call the aarch64 machine arm64.
+type buildTarget struct {
+	goarch  string
+	debArch string
+	machine string
+	bpf     string
+}
+
+func currentTarget() (buildTarget, error) {
+	switch runtime.GOARCH {
+	case "amd64":
+		return buildTarget{
+			goarch:  "amd64",
+			debArch: "amd64",
+			machine: "x86-64",
+			bpf:     "internal/bpf/monitor_x86_bpfel.o",
+		}, nil
+	case "arm64":
+		return buildTarget{
+			goarch:  "arm64",
+			debArch: "arm64",
+			machine: "aarch64",
+			bpf:     "internal/bpf/monitor_arm64_bpfel.o",
+		}, nil
+	default:
+		return buildTarget{}, fmt.Errorf("unsupported architecture %s", runtime.GOARCH)
+	}
+}
 
 // manPage is one rendered manual page installed with the package.
 type manPage struct {
@@ -119,7 +148,10 @@ func run() error {
 	if err := ensureBPFObject(); err != nil {
 		return err
 	}
-	env := toolchainEnv()
+	env, err := toolchainEnv()
+	if err != nil {
+		return err
+	}
 	if err := goBuild(env, "bin/procmon", "./cmd/procmon"); err != nil {
 		return err
 	}
@@ -135,7 +167,10 @@ func run() error {
 	if err := writeManPage(); err != nil {
 		return err
 	}
-	info := packageInfo()
+	info, err := packageInfo()
+	if err != nil {
+		return err
+	}
 	outPath := filepath.Join("dist", deb.Default.ConventionalFileName(info))
 	f, err := os.Create(outPath)
 	if err != nil {
@@ -154,8 +189,12 @@ func run() error {
 }
 
 func ensureBPFObject() error {
-	if _, err := os.Stat(bpfObject); err != nil {
-		return fmt.Errorf("missing %s (run make generate): %w", bpfObject, err)
+	target, err := currentTarget()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(target.bpf); err != nil {
+		return fmt.Errorf("missing %s (run make generate): %w", target.bpf, err)
 	}
 	return nil
 }
@@ -164,17 +203,21 @@ func debianVersion() string {
 	return version.Version + "-" + release
 }
 
-func packageInfo() *nfpm.Info {
+func packageInfo() (*nfpm.Info, error) {
+	target, err := currentTarget()
+	if err != nil {
+		return nil, err
+	}
 	return nfpm.WithDefaults(&nfpm.Info{
 		Name:        "procmon",
-		Arch:        "amd64",
+		Arch:        target.debArch,
 		Platform:    "linux",
 		Version:     version.Version,
 		Release:     release,
 		Section:     "admin",
 		Priority:    "optional",
 		Maintainer:  "Jeff Becker <jeff@llarp.net>",
-		Description: description,
+		Description: fmt.Sprintf(description, target.machine),
 		License:     "AGPL-3.0-only",
 		Changelog:   "dist/changelog.yaml",
 		MTime:       packageMTime,
@@ -190,7 +233,7 @@ func packageInfo() *nfpm.Info {
 			},
 			Deb: nfpm.Deb{Compression: "xz"},
 		},
-	})
+	}), nil
 }
 
 func packageContents() files.Contents {
@@ -329,11 +372,15 @@ func runCmd(env []string, name string, args ...string) error {
 	return nil
 }
 
-func toolchainEnv() []string {
+func toolchainEnv() ([]string, error) {
+	target, err := currentTarget()
+	if err != nil {
+		return nil, err
+	}
 	override := map[string]string{
 		"CGO_ENABLED": "0",
 		"GOOS":        "linux",
-		"GOARCH":      "amd64",
+		"GOARCH":      target.goarch,
 	}
 	var env []string
 	for _, kv := range os.Environ() {
@@ -346,7 +393,7 @@ func toolchainEnv() []string {
 	for key, value := range override {
 		env = append(env, key+"="+value)
 	}
-	return env
+	return env, nil
 }
 
 func moduleRoot() (string, error) {

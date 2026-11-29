@@ -176,8 +176,24 @@ Collector flush windows.
 Requires the bearer token.
 .TP
 .B GET /procmon/v1/syscalls
-Assigned x86-64 syscall numbers and names.
+Syscall numbers and names assigned by the ABI of this process,
+x86-64 or aarch64.
 Numbers the ABI never assigned are omitted.
+Requires the bearer token.
+.TP
+.B GET /procmon/v1/arch
+Architecture of this process.
+.B machine
+is
+.B x86_64
+or
+.BR aarch64 ,
+and
+.B goarch
+is
+.B amd64
+or
+.BR arm64 .
 Requires the bearer token.
 .PP
 .B since

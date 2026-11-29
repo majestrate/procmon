@@ -2,7 +2,8 @@
 
 // SPDX-License-Identifier: GPL-2.0
 //
-// x86-64 syscall aggregator for LXC payload cgroups.
+// Syscall aggregator for LXC payload cgroups. The same program is loaded
+// on x86-64 and aarch64.
 //
 // raw_syscalls fires only for entries from userland. The Go loader inserts
 // the cgroup ids of directories named lxc.payload.<name>; ancestor walk
@@ -61,8 +62,8 @@ struct task_cache_val {
 	__u32 pad;
 };
 
-/* common trace_entry is 8 bytes on every arch we care about. id/ret are
- * native long, which is 8 bytes on x86-64. */
+/* common trace_entry is 8 bytes on x86-64 and aarch64. id/ret are a
+ * native long, which is 8 bytes on both. */
 struct sys_enter_ctx {
 	__u64 unused;
 	__s64 id;

@@ -1,4 +1,4 @@
-//go:build linux && amd64
+//go:build linux && (amd64 || arm64)
 
 // Package store writes flushed syscall aggregates to SQLite.
 package store

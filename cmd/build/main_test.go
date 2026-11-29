@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -23,12 +24,27 @@ func TestDevVersionSortsBeforeRelease(t *testing.T) {
 	version.Version = prev + "-dev.g0123456789ab"
 	t.Cleanup(func() { version.Version = prev })
 
-	info := packageInfo()
+	info, err := packageInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if info.Version != prev || info.Prerelease != "dev.g0123456789ab" || info.Release != release {
 		t.Fatalf("packaged version = %s prerelease %s release %s", info.Version, info.Prerelease, info.Release)
 	}
+	target, err := currentTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Arch != target.debArch || !strings.Contains(info.Description, target.machine) {
+		t.Fatalf("arch %s description %q, want %s and %s", info.Arch, info.Description, target.debArch, target.machine)
+	}
+	switch runtime.GOARCH {
+	case "amd64", "arm64":
+	default:
+		t.Fatalf("unsupported architecture %s", runtime.GOARCH)
+	}
 	name := deb.Default.ConventionalFileName(info)
-	want := "procmon_" + prev + "~dev.g0123456789ab-" + release + "_amd64.deb"
+	want := "procmon_" + prev + "~dev.g0123456789ab-" + release + "_" + info.Arch + ".deb"
 	if name != want {
 		t.Fatalf("deb name %s, want %s", name, want)
 	}
@@ -72,11 +88,11 @@ func TestRenderManInjectsVersion(t *testing.T) {
 				t.Fatal("database section still in procmon(8)")
 			}
 		case "dist/procmon-api.1":
-			if !strings.Contains(rendered, "client add") || !strings.Contains(rendered, "oauth/token") {
+			if !strings.Contains(rendered, "client add") || !strings.Contains(rendered, "oauth/token") || !strings.Contains(rendered, "/v1/arch") {
 				t.Fatal("procmon-api(1) lost the command examples")
 			}
 		case "dist/procmon-api.8":
-			if !strings.Contains(rendered, "base_url") || !strings.Contains(rendered, "client add") {
+			if !strings.Contains(rendered, "base_url") || !strings.Contains(rendered, "client add") || !strings.Contains(rendered, "/v1/arch") {
 				t.Fatal("procmon-api(8) lost the API configuration")
 			}
 		case "dist/procmon.5":
@@ -92,8 +108,12 @@ func TestRenderManInjectsVersion(t *testing.T) {
 }
 
 func TestPackageInstallsManPages(t *testing.T) {
+	info, err := packageInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := map[string]bool{}
-	for _, content := range packageInfo().Contents {
+	for _, content := range info.Contents {
 		got[content.Destination] = true
 	}
 	for _, page := range manPages {

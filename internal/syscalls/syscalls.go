@@ -1,17 +1,18 @@
-//go:build linux && amd64
+//go:build linux && (amd64 || arm64)
 
-// Package syscalls names x86-64 Linux syscall numbers.
+// Package syscalls names Linux syscall numbers for the host ABI.
+// amd64 uses the x86-64 table. arm64 uses the aarch64 table.
 package syscalls
 
 import "strconv"
 
-// Entry is one syscall number the x86-64 ABI assigns a name.
+// Entry is one syscall number the host ABI assigns a name.
 type Entry struct {
 	Nr   uint32
 	Name string
 }
 
-// Name returns the x86-64 ABI name for nr.
+// Name returns the host ABI name for nr.
 // Numbers the ABI does not assign are reported as syscall_<nr>.
 func Name(nr uint32) string {
 	if int(nr) < len(names) && names[nr] != "" {
@@ -20,7 +21,7 @@ func Name(nr uint32) string {
 	return "syscall_" + strconv.FormatUint(uint64(nr), 10)
 }
 
-// Table returns the assigned x86-64 syscall numbers in ascending order.
+// Table returns the assigned host-ABI syscall numbers in ascending order.
 // Numbers the ABI never assigned are omitted.
 func Table() []Entry {
 	out := make([]Entry, 0, len(names))

@@ -10,8 +10,20 @@ Administration for a human is
 The metrics database format is
 .BR procmon (5).
 .SH SCOPE
-The build is x86-64 and expects cgroup v2.
-Collector, store, API, and eBPF packages are built for linux and amd64.
+Packages are built for x86-64 and aarch64 and expect cgroup v2.
+Go and Debian call the aarch64 machine arm64.
+The kernel name is aarch64.
+Collector, store, API, and eBPF packages use the build constraint
+.BR "linux && (amd64 || arm64)" .
+.B procmon.service
+and
+.B procmon-api.service
+list
+.B ConditionArchitecture=|x86-64
+and
+.BR ConditionArchitecture=|arm64 .
+The pipe marks those conditions as alternatives.
+systemd names that machine arm64.
 A task is counted when a cgroup v2 ancestor is a directory named
 .BR lxc.payload. \fIname\fR.
 The innermost matching payload wins, so nested LXC is attributed to the
@@ -26,7 +38,9 @@ so a finished task is dropped.
 .SH METRICS
 Aggregates stay in a per-CPU kernel hash keyed by payload cgroup id,
 thread-group id, thread id, the comm captured when the call starts, and
-the x86-64 syscall number.
+the host syscall number.
+amd64 uses the x86-64 table.
+arm64 uses the aarch64 table.
 The high half of
 .B bpf_get_current_pid_tgid
 is the thread-group id.
@@ -49,9 +63,10 @@ The API is
 The eBPF program is
 .BR internal/bpf/monitor.c .
 .B make generate
-rebuilds it.
+rebuilds it as
 .B internal/bpf/monitor_x86_bpfel.o
-is generated.
+and
+.BR internal/bpf/monitor_arm64_bpfel.o .
 Schema migrations are goose SQL in
 .B internal/store/migrations
 and run only from
@@ -182,7 +197,18 @@ A legacy row can have a null
 or a null
 .BR tid .
 .B GET /v1/syscalls
-returns assigned x86-64 numbers and omits numbers the ABI never assigned.
+returns the numbers assigned by the ABI of this process and omits numbers that ABI leaves unassigned.
+.B GET /v1/arch
+returns
+.B machine
+.RB ( x86_64
+or
+.BR aarch64 )
+and
+.B goarch
+.RB ( amd64
+or
+.BR arm64 ).
 .SH BUILD
 Build dependencies are golang-go, clang, llvm, libbpf-dev, and linux-libc-dev.
 .B make test

@@ -1,5 +1,5 @@
 # procmon monitors syscalls from processes inside LXC payload cgroups for
-# audit purposes and flushes the aggregates to SQLite. x86-64, cgroup v2, Debian Trixie.
+# audit purposes and flushes the aggregates to SQLite. x86-64 or aarch64, cgroup v2, Debian Trixie.
 #
 # Docker is not monitored. Only directories named lxc.payload.<name> are.
 #
@@ -18,7 +18,10 @@ Documentation=man:procmon(8)
 PartOf=procmon.target
 After=lxc.service
 Wants=lxc.service
-ConditionArchitecture=x86-64
+# The pipe makes these triggering conditions, so either machine matches.
+# systemd names the aarch64 machine arm64.
+ConditionArchitecture=|x86-64
+ConditionArchitecture=|arm64
 ConditionPathExists=/sys/fs/cgroup/cgroup.controllers
 
 [Service]

@@ -95,8 +95,22 @@ returns aggregated syscall counts.
 .B GET /procmon/v1/flushes
 returns collector flush windows.
 .B GET /procmon/v1/syscalls
-returns assigned x86-64 syscall numbers and names.
+returns the syscall numbers and names assigned by the ABI of this process,
+x86-64 or aarch64.
 Numbers the ABI never assigned are omitted.
+.B GET /procmon/v1/arch
+returns the architecture of this process.
+.B machine
+is
+.B x86_64
+or
+.BR aarch64 .
+.B goarch
+is
+.B amd64
+or
+.BR arm64 .
+Go and Debian call the aarch64 machine arm64.
 .PP
 .B since
 and

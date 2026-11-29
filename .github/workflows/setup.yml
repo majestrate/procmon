@@ -1,5 +1,7 @@
 # Checkout, Go, and the eBPF toolchain. Each pipeline calls this and
 # passes the commands to run once that setup is finished.
+# The job runs on the x86_64 runner and the aarch64 runner. Go calls
+# the aarch64 machine arm64. Debian package names use amd64 and arm64.
 
 name: Setup
 
@@ -23,8 +25,16 @@ on:
 
 jobs:
   run:
-    name: Run
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -49,7 +59,7 @@ jobs:
         if: inputs.artifact != ''
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.artifact }}
+          name: ${{ inputs.artifact }}-${{ matrix.arch }}
           path: dist/*.deb
           if-no-files-found: error
 
@@ -59,10 +69,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           notes="Debian package built from ${GITHUB_SHA}."
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/*.deb --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" dist/*.deb \
+          for attempt in 1 2 3 4 5; do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              break
+            fi
+            if gh release create "$GITHUB_REF_NAME" \
               --title "$GITHUB_REF_NAME" \
-              --notes "$notes"
-          fi
+              --notes "$notes"; then
+              break
+            fi
+            sleep "$attempt"
+          done
+          gh release view "$GITHUB_REF_NAME" >/dev/null
+          gh release upload "$GITHUB_REF_NAME" dist/*.deb --clobber

@@ -1,4 +1,4 @@
-//go:build linux && amd64
+//go:build linux && (amd64 || arm64)
 
 // Package lxc finds running LXC payload cgroups on a cgroup v2 host.
 package lxc

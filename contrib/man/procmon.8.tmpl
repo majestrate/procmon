@@ -14,7 +14,8 @@ inner container.
 Docker containers are omitted.
 .B lxc.monitor.*
 is the host-side monitor and is omitted.
-This build is x86-64.
+Packages are built for x86-64 and for aarch64.
+Go and Debian call the aarch64 machine arm64.
 .PP
 Aggregates stay in a per-CPU kernel map keyed by container cgroup, process
 id, thread id, process name, and syscall number.

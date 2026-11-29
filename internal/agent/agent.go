@@ -1,4 +1,4 @@
-//go:build linux && amd64
+//go:build linux && (amd64 || arm64)
 
 // Package agent scans LXC payloads, drains the kernel aggregates, and writes them.
 package agent
