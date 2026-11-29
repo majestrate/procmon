@@ -53,6 +53,10 @@ func hasControllers(path string) bool {
 // the inode number of the cgroup directory, which is what
 // bpf_get_current_cgroup_id reports.
 func (d Discoverer) Scan() (map[uint64]Container, error) {
+	return d.scan(filepath.WalkDir, os.Stat)
+}
+
+func (d Discoverer) scan(walkDir func(string, fs.WalkDirFunc) error, statPath func(string) (os.FileInfo, error)) (map[uint64]Container, error) {
 	prefix := d.Prefix
 	if prefix == "" {
 		prefix = DefaultPrefix
@@ -63,7 +67,7 @@ func (d Discoverer) Scan() (map[uint64]Container, error) {
 	}
 
 	found := make(map[uint64]Container)
-	err := filepath.WalkDir(root, func(path string, ent fs.DirEntry, walkErr error) error {
+	err := walkDir(root, func(path string, ent fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if errors.Is(walkErr, os.ErrPermission) || errors.Is(walkErr, fs.ErrNotExist) {
 				return nil
@@ -85,7 +89,7 @@ func (d Discoverer) Scan() (map[uint64]Container, error) {
 		if cname == "" || strings.ContainsRune(cname, 0) {
 			return nil
 		}
-		info, err := os.Stat(path)
+		info, err := statPath(path)
 		if err != nil {
 			if errors.Is(err, os.ErrPermission) || errors.Is(err, fs.ErrNotExist) {
 				return nil
