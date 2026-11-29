@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,68 @@ func TestClientCredentialsAndExpiry(t *testing.T) {
 	}
 	if err := p.Verify(issued.AccessToken); err == nil {
 		t.Fatal("token for a removed client was accepted")
+	}
+}
+
+func TestTokenHashingLimitSharedAcrossProviders(t *testing.T) {
+	if got, want := cap(hashing), min(runtime.GOMAXPROCS(0), hashMemoryBudget/int(argonMemoryMax)); got != want || got < 1 {
+		t.Fatalf("hashing capacity = %d, want %d", got, want)
+	}
+	dir := t.TempDir()
+	key, _, err := LoadOrCreateKey(dir + "/key.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients1, err := OpenClients(dir + "/first.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clients1.Close()
+	clients2, err := OpenClients(dir + "/second.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clients2.Close()
+	cfg := Config{BaseURL: "https://procmon.example", Clients: clients1, Key: key, TokenTTL: time.Hour}
+	first, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Clients = clients2
+	second, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstMux, secondMux := http.NewServeMux(), http.NewServeMux()
+	first.Register(firstMux)
+	second.Register(secondMux)
+
+	for i := 0; i < cap(hashing); i++ {
+		hashing <- struct{}{}
+	}
+	defer func() {
+		for len(hashing) > 0 {
+			<-hashing
+		}
+	}()
+	for _, mux := range []*http.ServeMux{firstMux, secondMux} {
+		rec := tokenRequest(t, mux, "missing", "secret")
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" {
+			t.Fatalf("saturated request: status=%d headers=%v", rec.Code, rec.Header())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["error"] != "temporarily_unavailable" {
+			t.Fatalf("saturated response = %s, error = %v", rec.Body, err)
+		}
+		malformed := tokenForm(t, mux, "client_id=%zz")
+		if malformed.Code != http.StatusBadRequest {
+			t.Fatalf("malformed request status = %d", malformed.Code)
+		}
+	}
+	<-hashing
+	rec := tokenRequest(t, secondMux, "missing", "secret")
+	if rec.Code != http.StatusUnauthorized || len(hashing) != cap(hashing)-1 {
+		t.Fatalf("available slot: status=%d occupied=%d", rec.Code, len(hashing))
 	}
 }
 
