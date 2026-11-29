@@ -48,6 +48,17 @@ func TestScanPayloads(t *testing.T) {
 	}
 }
 
+func TestScanMissingRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "missing")
+	got, err := (Discoverer{Root: root}).Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %v, want empty result", got)
+	}
+}
+
 func TestChanged(t *testing.T) {
 	a := Container{Name: "a", ID: 1}
 	b := Container{Name: "b", ID: 2}

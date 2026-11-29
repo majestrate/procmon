@@ -205,12 +205,15 @@ func (c *Clients) chmod() {
 	}
 }
 
+// argon2Key is replaceable so tests can avoid the real memory-hard work.
+var argon2Key = argon2.Key
+
 func hashSecret(secret string) (string, error) {
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := argon2.Key([]byte(secret), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	key := argon2Key([]byte(secret), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	return encodeArgon2i(argonTime, argonMemory, argonThreads, salt, key), nil
 }
 
@@ -220,11 +223,11 @@ func verifyArgon2i(secret, encoded string) bool {
 		salt = make([]byte, argonSaltLen)
 		key = make([]byte, argonKeyLen)
 		timeCost, memory, threads = argonTime, argonMemory, argonThreads
-		sum := argon2.Key([]byte(secret), salt, timeCost, memory, threads, argonKeyLen)
+		sum := argon2Key([]byte(secret), salt, timeCost, memory, threads, argonKeyLen)
 		subtle.ConstantTimeCompare(sum, key)
 		return false
 	}
-	sum := argon2.Key([]byte(secret), salt, timeCost, memory, threads, argonKeyLen)
+	sum := argon2Key([]byte(secret), salt, timeCost, memory, threads, argonKeyLen)
 	if len(sum) != len(key) {
 		return false
 	}
