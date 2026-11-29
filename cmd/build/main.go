@@ -25,9 +25,7 @@ import (
 // prerelease, so the revision stays in this field.
 const release = "1"
 
-// packageMTime matches the current changelog entry. nfpm stamps archive
-// members with it.
-var packageMTime = time.Date(2026, time.November, 28, 19, 18, 1, 0, time.UTC)
+var packageMTime = time.Now()
 
 const description = `monitor system calls made by processes inside LXC containers for audit purposes
 
@@ -176,12 +174,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = f.Close() }()
 	if err := deb.Default.Package(info, f); err != nil {
-		f.Close()
-		os.Remove(outPath)
-		return err
-	}
-	if err := f.Close(); err != nil {
+		_ = os.Remove(outPath)
 		return err
 	}
 	fmt.Println(outPath)
@@ -334,21 +329,20 @@ func writeGzip(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = f.Close() }()
 	z, err := gzip.NewWriterLevel(f, gzip.BestCompression)
 	if err != nil {
-		f.Close()
 		return err
 	}
+	defer func() { _ = z.Close() }()
 	if _, err := z.Write(data); err != nil {
-		z.Close()
-		f.Close()
 		return err
 	}
-	if err := z.Close(); err != nil {
-		f.Close()
+	if err := z.Flush(); err != nil {
 		return err
 	}
-	return f.Close()
+	err = f.Sync()
+	return err
 }
 
 func goBuild(env []string, output, pkg string) error {
