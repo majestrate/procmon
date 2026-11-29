@@ -111,6 +111,11 @@ func TestTokenHashingLimitSharedAcrossProviders(t *testing.T) {
 	if got, want := cap(hashing), min(runtime.GOMAXPROCS(0), hashMemoryBudget/int(argonMemoryMax)); got != want || got < 1 {
 		t.Fatalf("hashing capacity = %d, want %d", got, want)
 	}
+	real := argon2Key
+	argon2Key = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
+		return make([]byte, keyLen)
+	}
+	defer func() { argon2Key = real }()
 	dir := t.TempDir()
 	key, _, err := LoadOrCreateKey(dir + "/key.pem")
 	if err != nil {
