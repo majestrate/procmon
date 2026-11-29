@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -25,6 +26,12 @@ import (
 )
 
 const keyBits = 2048
+
+// Reserve at most 512 MiB for concurrent hashes, leaving the rest of the
+// service's 1 GiB limit for the runtime and other work. Argon2 costs are in KiB.
+const hashMemoryBudget = 512 * 1024
+
+var hashing = make(chan struct{}, min(runtime.GOMAXPROCS(0), hashMemoryBudget/int(argonMemoryMax)))
 
 // Provider issues and verifies access tokens for clients in the client database.
 type Provider struct {
@@ -223,6 +230,14 @@ func (p *Provider) serveToken(w http.ResponseWriter, r *http.Request) {
 	id, secret, err := clientCredentials(r)
 	if err != nil {
 		writeTokenError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	select {
+	case hashing <- struct{}{}:
+		defer func() { <-hashing }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeTokenError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "too many concurrent token requests")
 		return
 	}
 	ok, err := p.clients.Valid(id, secret)
