@@ -1,7 +1,8 @@
 # Build the Debian package when a tag is pushed and attach the .deb to
 # that tag's GitHub release. Unit tests run first. The package version
-# is the default in internal/version/version.go. Branch pushes use
-# dev.yml, which injects a dev version and the git hash.
+# is the default in internal/version/version.go. A push to dev uses
+# dev.yml, which injects a dev version and the git hash. Other branches
+# do not build a package.
 
 name: Debian package
 

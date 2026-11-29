@@ -1,13 +1,15 @@
-# Build a dev Debian package for a branch push. Unit tests run first.
-# The version is the release version from internal/version/version.go
-# plus -dev.g and the git hash, so it sorts before the release package.
+# Build a dev Debian package when commits land on dev, including a
+# merge. Unit tests run first. Other branches do not build a package.
+# A tag push is handled by deb.yml. The version is the release version
+# from internal/version/version.go plus -dev.g and the git hash, so it
+# sorts before the release package.
 
 name: Branch package
 
 on:
   push:
     branches:
-      - "**"
+      - dev
 
 permissions:
   contents: read
