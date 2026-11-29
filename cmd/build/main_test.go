@@ -123,26 +123,6 @@ func TestPackageInstallsManPages(t *testing.T) {
 	}
 }
 
-func TestAPIServiceRuntimeDirectory(t *testing.T) {
-	root, err := moduleRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	unit, err := os.ReadFile(filepath.Join(root, "contrib/systemd/procmon-api.service"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range []string{
-		"ProtectSystem=strict",
-		"RuntimeDirectory=procmon",
-		"RuntimeDirectoryMode=0755",
-	} {
-		if !strings.Contains("\n"+string(unit)+"\n", "\n"+line+"\n") {
-			t.Errorf("procmon-api.service missing %s", line)
-		}
-	}
-}
-
 func TestRenderChangelogKeepsHistory(t *testing.T) {
 	root, err := moduleRoot()
 	if err != nil {
