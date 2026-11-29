@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -36,6 +37,7 @@ type Provider struct {
 	kid     string
 	ttl     time.Duration
 	now     func() time.Time
+	hashing chan struct{}
 }
 
 // Config is the issuer's identity, client database, and signing key.
@@ -80,6 +82,7 @@ func New(cfg Config) (*Provider, error) {
 		kid:     kid,
 		ttl:     cfg.TokenTTL,
 		now:     now,
+		hashing: make(chan struct{}, runtime.GOMAXPROCS(0)),
 	}, nil
 }
 
@@ -223,6 +226,14 @@ func (p *Provider) serveToken(w http.ResponseWriter, r *http.Request) {
 	id, secret, err := clientCredentials(r)
 	if err != nil {
 		writeTokenError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	select {
+	case p.hashing <- struct{}{}:
+		defer func() { <-p.hashing }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeTokenError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "too many concurrent token requests")
 		return
 	}
 	ok, err := p.clients.Valid(id, secret)
