@@ -28,6 +28,7 @@ type argonSet struct {
 	items    map[[32]byte]time.Time
 	clock    time.Time
 	done     chan struct{}
+	stopped  chan struct{}
 	stopOnce sync.Once
 }
 
@@ -38,6 +39,7 @@ func newArgonSet(ttl, purgeEvery time.Duration) *argonSet {
 		done:  make(chan struct{}),
 	}
 	if purgeEvery > 0 {
+		s.stopped = make(chan struct{})
 		go s.loop(purgeEvery)
 	}
 	return s
@@ -45,9 +47,16 @@ func newArgonSet(ttl, purgeEvery time.Duration) *argonSet {
 
 var argonCache = newArgonSet(argonCacheTTL, argonCachePurge)
 
+// StopArgonCache stops the process-wide Argon2i purge loop and returns
+// after that loop has exited. A later call does nothing.
+func StopArgonCache() {
+	argonCache.stop()
+}
+
 func (s *argonSet) loop(every time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
+	defer close(s.stopped)
 	for {
 		select {
 		case <-s.done:
@@ -58,8 +67,15 @@ func (s *argonSet) loop(every time.Duration) {
 	}
 }
 
+// stop tells the purge loop to exit and waits until it has.
+// A set that never started a loop returns immediately.
 func (s *argonSet) stop() {
-	s.stopOnce.Do(func() { close(s.done) })
+	s.stopOnce.Do(func() {
+		close(s.done)
+		if s.stopped != nil {
+			<-s.stopped
+		}
+	})
 }
 
 func (s *argonSet) current() time.Time {

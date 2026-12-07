@@ -7,8 +7,8 @@ WHERE (? = 0 OR s.container = ?)
   AND (? = 0 OR p.tid = ?)
   AND (? = 0 OR p.comm = ?)
   AND (? = 0 OR s.syscall_name = ?)
-  AND (? = 0 OR s.window_end >= ?)
-  AND (? = 0 OR s.window_end < ?)
+  AND s.window_end >= ?
+  AND s.window_end <= ?
 GROUP BY s.container, s.cgroup_id, p.id, s.syscall_nr, s.syscall_name
 ORDER BY SUM(s.calls) DESC, s.container, p.pid, p.tid, p.comm, s.syscall_nr
 LIMIT ?

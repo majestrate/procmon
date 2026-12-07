@@ -113,11 +113,15 @@ func (r *Reader) SyscallStats(ctx context.Context, f StatsFilter) ([]SyscallStat
 	if f.Limit < 1 {
 		return nil, fmt.Errorf("limit must be positive")
 	}
+	lo, hi, ok := windowBounds(f.Since, f.Until)
+	if !ok {
+		return []SyscallStat{}, nil
+	}
 	stmt, err := r.stmts.Get("syscall_stats")
 	if err != nil {
 		return nil, err
 	}
-	rows, err := stmt.QueryContext(ctx, statsArgs(f)...)
+	rows, err := stmt.QueryContext(ctx, statsArgs(f, lo, hi)...)
 	if err != nil {
 		return nil, err
 	}
@@ -153,19 +157,15 @@ func (r *Reader) Flushes(ctx context.Context, since, until time.Time, limit int)
 	if limit < 1 {
 		return nil, fmt.Errorf("limit must be positive")
 	}
+	lo, hi, ok := windowBounds(since, until)
+	if !ok {
+		return []Flush{}, nil
+	}
 	stmt, err := r.stmts.Get("flushes")
 	if err != nil {
 		return nil, err
 	}
-	sinceOn, sinceNs := 0, int64(0)
-	if !since.IsZero() {
-		sinceOn, sinceNs = 1, since.UnixNano()
-	}
-	untilOn, untilNs := 0, int64(0)
-	if !until.IsZero() {
-		untilOn, untilNs = 1, until.UnixNano()
-	}
-	rows, err := stmt.QueryContext(ctx, sinceOn, sinceNs, untilOn, untilNs, limit)
+	rows, err := stmt.QueryContext(ctx, lo, hi, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -188,9 +188,33 @@ func (r *Reader) Flushes(ctx context.Context, since, until time.Time, limit int)
 	return out, rows.Err()
 }
 
-// statsArgs is the flag and value for each optional predicate, then the limit.
-// A flag of 0 leaves that predicate unset, including when the value itself is 0.
-func statsArgs(f StatsFilter) []any {
+// windowBounds is the inclusive window_end range for [since, until).
+// A zero time leaves that side open, using the full integer domain, so a
+// stored timestamp of 0 still matches. ok is false when no integer is in range.
+// The bounds are plain comparisons so SQLite can search the window_end index.
+func windowBounds(since, until time.Time) (lo, hi int64, ok bool) {
+	lo = math.MinInt64
+	if !since.IsZero() {
+		lo = since.UnixNano()
+	}
+	hi = math.MaxInt64
+	if !until.IsZero() {
+		end := until.UnixNano()
+		if end == math.MinInt64 {
+			return 0, 0, false
+		}
+		hi = end - 1
+	}
+	if lo > hi {
+		return 0, 0, false
+	}
+	return lo, hi, true
+}
+
+// statsArgs is the flag and value for each optional equality, the inclusive
+// window_end bounds, and the limit. A flag of 0 leaves that predicate unset,
+// including when pid or tid is 0.
+func statsArgs(f StatsFilter, lo, hi int64) []any {
 	containerOn, container := 0, ""
 	if f.Container != "" {
 		containerOn, container = 1, f.Container
@@ -211,22 +235,13 @@ func statsArgs(f StatsFilter) []any {
 	if f.SyscallName != "" {
 		nameOn, name = 1, f.SyscallName
 	}
-	sinceOn, since := 0, int64(0)
-	if !f.Since.IsZero() {
-		sinceOn, since = 1, f.Since.UnixNano()
-	}
-	untilOn, until := 0, int64(0)
-	if !f.Until.IsZero() {
-		untilOn, until = 1, f.Until.UnixNano()
-	}
 	return []any{
 		containerOn, container,
 		pidOn, pid,
 		tidOn, tid,
 		commOn, comm,
 		nameOn, name,
-		sinceOn, since,
-		untilOn, until,
+		lo, hi,
 		f.Limit,
 	}
 }

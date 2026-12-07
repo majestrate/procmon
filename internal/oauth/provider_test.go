@@ -227,6 +227,77 @@ func TestCachedAuthSkipsHashSlot(t *testing.T) {
 	}
 }
 
+func TestSuccessfulAuthFillsArgonCache(t *testing.T) {
+	calls := stubArgon2(t)
+
+	dir := t.TempDir()
+	key, _, err := LoadOrCreateKey(dir + "/key.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := OpenClients(dir + "/oauth.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clients.Close()
+	id, secret, err := clients.Add("procmon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := clients.db.QueryRow(`SELECT secret_hash FROM clients WHERE client_id = ?`, id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	cacheKey := argonCacheKey(secret, stored)
+	if _, ok := argonCache.expiry(cacheKey); ok {
+		t.Fatal("handler cache already held this secret")
+	}
+
+	p, err := New(Config{
+		BaseURL:  "https://procmon.example",
+		Clients:  clients,
+		Key:      key,
+		TokenTTL: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	p.Register(mux)
+
+	rejected := tokenRequest(t, mux, id, "nope")
+	if rejected.Code != http.StatusUnauthorized {
+		t.Fatalf("rejected auth status = %d body %s", rejected.Code, rejected.Body.Bytes())
+	}
+	if _, ok := argonCache.expiry(cacheKey); ok {
+		t.Fatal("rejected auth filled the handler cache")
+	}
+
+	before := time.Now()
+	issued := tokenRequest(t, mux, id, secret)
+	after := time.Now()
+	if issued.Code != http.StatusOK {
+		t.Fatalf("token status = %d body %s", issued.Code, issued.Body.Bytes())
+	}
+	exp, ok := argonCache.expiry(cacheKey)
+	if !ok || exp.Before(before.Add(argonCacheTTL)) || exp.After(after.Add(argonCacheTTL)) {
+		t.Fatalf("handler cache expiry=%v present=%v", exp, ok)
+	}
+	hashed := calls.Load()
+
+	again := tokenRequest(t, mux, id, secret)
+	if again.Code != http.StatusOK {
+		t.Fatalf("cached token status = %d body %s", again.Code, again.Body.Bytes())
+	}
+	if calls.Load() != hashed {
+		t.Fatalf("cached token recomputed argon2i: calls = %d, want %d", calls.Load(), hashed)
+	}
+	extended, ok := argonCache.expiry(cacheKey)
+	if !ok || !extended.Equal(exp.Add(argonCacheTTL)) {
+		t.Fatalf("cached token expiry=%v present=%v, want %v", extended, ok, exp.Add(argonCacheTTL))
+	}
+}
+
 func tokenRequest(t *testing.T, h http.Handler, id, secret string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader("grant_type=client_credentials"))

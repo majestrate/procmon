@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -175,6 +176,108 @@ func TestReadOnlyFiltersZeroIDs(t *testing.T) {
 	}
 	if len(onlyLater) != 1 || !onlyLater[0].WindowEnd.Equal(later) {
 		t.Fatalf("flushes since later = %+v", onlyLater)
+	}
+}
+
+func TestWindowRangeUsesIndex(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	w, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_700_000_000, 0).UTC()
+	t1 := t0.Add(time.Minute)
+	t2 := t0.Add(2 * time.Minute)
+	for _, end := range []time.Time{t0, t1, t2} {
+		sample := []Sample{{
+			Container: "web", CgroupID: 1, Pid: 1, Tid: 1, Comm: "nginx",
+			SyscallNr: 0, SyscallName: "read", Calls: 1,
+		}}
+		if err := w.Write(end.Add(-time.Second), end, sample, FlushMeta{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := context.Background()
+
+	newest, err := r.Flushes(ctx, time.Time{}, time.Time{}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(newest) != 1 || !newest[0].WindowEnd.Equal(t2) {
+		t.Fatalf("newest flush = %+v", newest)
+	}
+	until, err := r.Flushes(ctx, time.Time{}, t2, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(until) != 2 || !until[0].WindowEnd.Equal(t1) || !until[1].WindowEnd.Equal(t0) {
+		t.Fatalf("flushes until t2 = %+v", until)
+	}
+	empty, err := r.Flushes(ctx, t1, t1, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("empty flush range = %+v", empty)
+	}
+
+	stats, err := r.SyscallStats(ctx, StatsFilter{Until: t1, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats) != 1 || stats[0].Calls != 1 {
+		t.Fatalf("stats until t1 = %+v", stats)
+	}
+	none, err := r.SyscallStats(ctx, StatsFilter{Since: t2, Until: t2, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(none) != 0 {
+		t.Fatalf("empty stats range = %+v", none)
+	}
+
+	assertSearch(t, r, "sql/read/flushes.sql",
+		[]any{int64(0), int64(9), 10},
+		"SEARCH collector_flushes USING INDEX idx_collector_flushes_window_end")
+	assertSearch(t, r, "sql/read/syscall_stats.sql",
+		[]any{0, "", 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_window_end")
+}
+
+func assertSearch(t *testing.T, r *Reader, path string, args []any, want string) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := r.db.Query("EXPLAIN QUERY PLAN "+string(body), args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(detail)
+		plan.WriteByte('\n')
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.String(), want) {
+		t.Fatalf("%s plan:\n%s\nwant %s", path, plan.String(), want)
 	}
 }
 

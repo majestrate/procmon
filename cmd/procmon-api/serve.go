@@ -79,6 +79,7 @@ func serve(cfg api.Settings, configPath string) error {
 	for {
 		select {
 		case <-ctx.Done():
+			oauth.StopArgonCache()
 			shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			err := st.httpSrv.Shutdown(shut)
 			cancel()

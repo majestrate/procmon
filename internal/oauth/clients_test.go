@@ -282,6 +282,21 @@ func TestArgonSetPurgeTimer(t *testing.T) {
 	}
 }
 
+func TestArgonSetStopJoinsPurge(t *testing.T) {
+	set := newArgonSet(time.Hour, time.Hour)
+	set.stop()
+	select {
+	case <-set.stopped:
+	default:
+		t.Fatal("purge loop still running")
+	}
+	set.stop()
+
+	idle := newArgonSet(time.Hour, 0)
+	idle.stop()
+	idle.stop()
+}
+
 func useArgonSet(t *testing.T, ttl, purgeEvery time.Duration) *argonSet {
 	t.Helper()
 	set := newArgonSet(ttl, purgeEvery)
