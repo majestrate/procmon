@@ -165,6 +165,9 @@ func (c *Clients) List() ([]Client, error) {
 }
 
 // Valid reports whether id and secret match a stored client.
+// A pair already accepted for the client's current hash is answered from
+// a decaying set, and that use extends the entry's lifetime. errHashBusy means
+// Argon2i concurrency is exhausted.
 func (c *Clients) Valid(id, secret string) (bool, error) {
 	stmt, err := c.stmts.Get("select_secret")
 	if err != nil {
@@ -174,13 +177,13 @@ func (c *Clients) Valid(id, secret string) (bool, error) {
 	err = stmt.QueryRow(id).Scan(&stored)
 	if err == sql.ErrNoRows {
 		// A missing client runs Argon2i at the same cost as a stored client.
-		verifyArgon2i(secret, "")
-		return false, nil
+		_, err = verifyArgon2i(secret, "")
+		return false, err
 	}
 	if err != nil {
 		return false, err
 	}
-	return verifyArgon2i(secret, stored), nil
+	return verifyArgon2i(secret, stored)
 }
 
 // Exists reports whether id is a current client.
@@ -217,21 +220,36 @@ func hashSecret(secret string) (string, error) {
 	return encodeArgon2i(argonTime, argonMemory, argonThreads, salt, key), nil
 }
 
-func verifyArgon2i(secret, encoded string) bool {
+func verifyArgon2i(secret, encoded string) (bool, error) {
 	timeCost, memory, threads, salt, key, err := decodeArgon2i(encoded)
 	if err != nil {
+		if err := acquireHash(); err != nil {
+			return false, err
+		}
+		defer releaseHash()
 		salt = make([]byte, argonSaltLen)
 		key = make([]byte, argonKeyLen)
-		timeCost, memory, threads = argonTime, argonMemory, argonThreads
-		sum := argon2Key([]byte(secret), salt, timeCost, memory, threads, argonKeyLen)
+		sum := argon2Key([]byte(secret), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 		subtle.ConstantTimeCompare(sum, key)
-		return false
+		return false, nil
 	}
+	// Only a matching secret is recorded. The next check of the same secret
+	// and stored hash skips Argon2i and extends that entry's lifetime.
+	id := argonCacheKey(secret, encoded)
+	if argonCache.has(id) {
+		argonCache.keepalive(id, argonCacheTTL)
+		return true, nil
+	}
+	if err := acquireHash(); err != nil {
+		return false, err
+	}
+	defer releaseHash()
 	sum := argon2Key([]byte(secret), salt, timeCost, memory, threads, argonKeyLen)
-	if len(sum) != len(key) {
-		return false
+	if len(sum) != len(key) || subtle.ConstantTimeCompare(sum, key) != 1 {
+		return false, nil
 	}
-	return subtle.ConstantTimeCompare(sum, key) == 1
+	argonCache.add(id)
+	return true, nil
 }
 
 func encodeArgon2i(timeCost, memory uint32, threads uint8, salt, key []byte) string {

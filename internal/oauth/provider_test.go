@@ -174,6 +174,59 @@ func TestTokenHashingLimitSharedAcrossProviders(t *testing.T) {
 	}
 }
 
+func TestCachedAuthSkipsHashSlot(t *testing.T) {
+	stubArgon2(t)
+	t.Cleanup(func() {
+		for len(hashing) > 0 {
+			<-hashing
+		}
+	})
+	dir := t.TempDir()
+	key, _, err := LoadOrCreateKey(dir + "/key.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := OpenClients(dir + "/oauth.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clients.Close()
+	_, secret, err := clients.Add("procmon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(Config{
+		BaseURL:  "https://procmon.example",
+		Clients:  clients,
+		Key:      key,
+		TokenTTL: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	p.Register(mux)
+
+	first := tokenRequest(t, mux, "procmon", secret)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first token status = %d body %s", first.Code, first.Body.Bytes())
+	}
+	for i := 0; i < cap(hashing); i++ {
+		hashing <- struct{}{}
+	}
+	cached := tokenRequest(t, mux, "procmon", secret)
+	if cached.Code != http.StatusOK || len(hashing) != cap(hashing) {
+		t.Fatalf("cached token status=%d occupied=%d body %s", cached.Code, len(hashing), cached.Body.Bytes())
+	}
+	wrong := tokenRequest(t, mux, "procmon", "nope")
+	if wrong.Code != http.StatusServiceUnavailable || wrong.Header().Get("Retry-After") != "1" {
+		t.Fatalf("uncached secret while saturated: status=%d headers=%v", wrong.Code, wrong.Header())
+	}
+	if len(hashing) != cap(hashing) {
+		t.Fatalf("rejected secret took a slot: occupied=%d", len(hashing))
+	}
+}
+
 func tokenRequest(t *testing.T, h http.Handler, id, secret string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader("grant_type=client_credentials"))

@@ -3,9 +3,14 @@
 package oauth
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestClientsStoreHashes(t *testing.T) {
@@ -103,14 +108,276 @@ func TestArgon2iHash(t *testing.T) {
 	if first == second {
 		t.Fatal("two hashes of the same secret reused a salt")
 	}
-	if !verifyArgon2i("secret", first) || verifyArgon2i("other", first) {
-		t.Fatal("verify mismatch")
+	if ok, err := verifyArgon2i("secret", first); err != nil || !ok {
+		t.Fatalf("verify = %v %v", ok, err)
+	}
+	if ok, err := verifyArgon2i("other", first); err != nil || ok {
+		t.Fatalf("verify other = %v %v", ok, err)
 	}
 	swapped := strings.Replace(first, "$argon2i$", "$argon2id$", 1)
-	if verifyArgon2i("secret", swapped) {
-		t.Fatal("argon2id encoding was accepted")
+	if ok, err := verifyArgon2i("secret", swapped); err != nil || ok {
+		t.Fatalf("argon2id encoding was accepted: %v %v", ok, err)
 	}
 	if _, _, _, _, _, err := decodeArgon2i(strings.Replace(first, "t=3", "t=1", 1)); err == nil {
 		t.Fatal("one-pass argon2i was accepted")
 	}
+}
+
+func TestArgonCacheRemembersSuccess(t *testing.T) {
+	calls := stubArgon2(t)
+	encoded, err := hashSecret("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := hashSecret("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := calls.Load()
+	if ok, err := verifyArgon2i("secret", encoded); err != nil || !ok {
+		t.Fatalf("first verify = %v %v", ok, err)
+	}
+	if calls.Load() != before+1 {
+		t.Fatalf("first verify calls = %d, want %d", calls.Load(), before+1)
+	}
+	if ok, err := verifyArgon2i("secret", encoded); err != nil || !ok {
+		t.Fatalf("cached verify = %v %v", ok, err)
+	}
+	if calls.Load() != before+1 {
+		t.Fatalf("cached verify recomputed argon2i: calls = %d", calls.Load())
+	}
+	if ok, err := verifyArgon2i("secret", other); err != nil || !ok {
+		t.Fatalf("other salt = %v %v", ok, err)
+	}
+	if calls.Load() != before+2 {
+		t.Fatalf("a new hash reused the cache: calls = %d", calls.Load())
+	}
+	if ok, err := verifyArgon2i("nope", encoded); err != nil || ok {
+		t.Fatalf("wrong secret = %v %v", ok, err)
+	}
+	if ok, err := verifyArgon2i("nope", encoded); err != nil || ok {
+		t.Fatalf("repeated wrong secret = %v %v", ok, err)
+	}
+	if calls.Load() != before+4 {
+		t.Fatalf("a failure was cached: calls = %d, want %d", calls.Load(), before+4)
+	}
+}
+
+func TestArgonCacheDecaysUnlessKeptAlive(t *testing.T) {
+	calls := stubArgon2(t)
+	start := time.Unix(1_700_000_000, 0)
+	set := useArgonSet(t, time.Hour, 0)
+	set.setClock(start)
+
+	encoded, err := hashSecret("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := calls.Load()
+	if ok, err := verifyArgon2i("secret", encoded); err != nil || !ok {
+		t.Fatalf("first verify = %v %v", ok, err)
+	}
+	if calls.Load() != before+1 {
+		t.Fatalf("first verify calls = %d, want %d", calls.Load(), before+1)
+	}
+
+	// Inside the original deadline. This use adds another hour, or the
+	// following check would recompute.
+	set.setClock(start.Add(time.Hour - time.Nanosecond))
+	if ok, err := verifyArgon2i("secret", encoded); err != nil || !ok {
+		t.Fatalf("kept alive = %v %v", ok, err)
+	}
+	if calls.Load() != before+1 {
+		t.Fatalf("live entry recomputed: calls = %d", calls.Load())
+	}
+
+	set.setClock(start.Add(time.Hour + time.Nanosecond))
+	if ok, err := verifyArgon2i("secret", encoded); err != nil || !ok {
+		t.Fatalf("after original deadline = %v %v", ok, err)
+	}
+	if calls.Load() != before+1 {
+		t.Fatalf("keepalive did not extend the entry: calls = %d", calls.Load())
+	}
+
+	// Each use added an hour, so the deadline is now start+3h.
+	set.setClock(start.Add(3 * time.Hour))
+	if ok, err := verifyArgon2i("secret", encoded); err != nil || !ok {
+		t.Fatalf("expired = %v %v", ok, err)
+	}
+	if calls.Load() != before+2 {
+		t.Fatalf("expired entry calls = %d, want %d", calls.Load(), before+2)
+	}
+}
+
+func TestArgonSetPurgesStale(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0)
+	set := newArgonSet(time.Hour, 0)
+	t.Cleanup(set.stop)
+	set.setClock(start)
+	var older, newer [32]byte
+	older[0] = 1
+	newer[0] = 2
+	set.add(older)
+	set.keepalive(older, time.Minute)
+	exp, ok := set.expiry(older)
+	if !ok || !exp.Equal(start.Add(time.Hour+time.Minute)) {
+		t.Fatalf("extended expiry = %v %v", exp, ok)
+	}
+	set.keepalive(older, 0)
+	set.keepalive(older, -time.Second)
+	exp, ok = set.expiry(older)
+	if !ok || !exp.Equal(start.Add(time.Hour+time.Minute)) {
+		t.Fatalf("non-positive keepalive moved expiry to %v %v", exp, ok)
+	}
+	set.setClock(start.Add(30 * time.Minute))
+	set.add(newer)
+
+	// older now expires at start+61m. newer lasts until start+90m.
+	set.setClock(start.Add(time.Hour + time.Minute))
+	set.purge()
+	if _, ok := set.expiry(older); ok {
+		t.Fatal("stale entry survived purge")
+	}
+	exp, ok = set.expiry(newer)
+	if !ok || !exp.Equal(start.Add(90*time.Minute)) {
+		t.Fatalf("fresh expiry = %v %v", exp, ok)
+	}
+
+	set.keepalive(older, time.Hour)
+	if _, ok := set.expiry(older); ok {
+		t.Fatal("keepalive revived an expired entry")
+	}
+	var missing [32]byte
+	missing[0] = 9
+	set.keepalive(missing, time.Hour)
+	if set.len() != 1 {
+		t.Fatalf("keepalive inserted an entry: len = %d", set.len())
+	}
+}
+
+func TestArgonSetPurgeTimer(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0)
+	set := newArgonSet(time.Hour, 20*time.Millisecond)
+	t.Cleanup(set.stop)
+	set.setClock(start)
+	var older, newer [32]byte
+	older[0] = 1
+	newer[0] = 2
+	set.add(older)
+	set.setClock(start.Add(30 * time.Minute))
+	set.add(newer)
+	set.setClock(start.Add(time.Hour))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, oldOK := set.expiry(older)
+		exp, newOK := set.expiry(newer)
+		if !oldOK && newOK && exp.Equal(start.Add(90*time.Minute)) && set.len() == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timer left len=%d older=%v newer=%v exp=%v", set.len(), oldOK, newOK, exp)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func useArgonSet(t *testing.T, ttl, purgeEvery time.Duration) *argonSet {
+	t.Helper()
+	set := newArgonSet(ttl, purgeEvery)
+	prev := argonCache
+	argonCache = set
+	t.Cleanup(func() {
+		set.stop()
+		argonCache = prev
+	})
+	return set
+}
+
+func TestArgonCacheDropsReplacedClient(t *testing.T) {
+	stubArgon2(t)
+	c, err := OpenClients(t.TempDir() + "/oauth.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	id, secret, err := c.Add("procmon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.Valid(id, secret); err != nil || !ok {
+		t.Fatalf("valid = %v %v", ok, err)
+	}
+	if ok, err := c.Valid(id, secret); err != nil || !ok {
+		t.Fatalf("cached valid = %v %v", ok, err)
+	}
+	if err := c.Remove(id); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.Valid(id, secret); err != nil || ok {
+		t.Fatalf("removed client valid = %v %v", ok, err)
+	}
+	_, next, err := c.Add(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.Valid(id, secret); err != nil || ok {
+		t.Fatalf("old secret valid after replace = %v %v", ok, err)
+	}
+	if ok, err := c.Valid(id, next); err != nil || !ok {
+		t.Fatalf("new secret valid = %v %v", ok, err)
+	}
+}
+
+func TestArgonCacheConcurrentHits(t *testing.T) {
+	stubArgon2(t)
+	encoded, err := hashSecret("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := verifyArgon2i("secret", encoded); err != nil || !ok {
+		t.Fatalf("prime = %v %v", ok, err)
+	}
+	var wg sync.WaitGroup
+	var failed atomic.Bool
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				ok, err := verifyArgon2i("secret", encoded)
+				if err != nil || !ok {
+					failed.Store(true)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if failed.Load() {
+		t.Fatal("cached verify failed")
+	}
+}
+
+func stubArgon2(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	real := argon2Key
+	var calls atomic.Int32
+	argon2Key = func(password, salt []byte, timeCost, memory uint32, threads uint8, keyLen uint32) []byte {
+		calls.Add(1)
+		h := sha256.New()
+		h.Write(password)
+		h.Write(salt)
+		var params [9]byte
+		binary.BigEndian.PutUint32(params[:4], timeCost)
+		binary.BigEndian.PutUint32(params[4:8], memory)
+		params[8] = threads
+		h.Write(params[:])
+		sum := h.Sum(nil)
+		out := make([]byte, keyLen)
+		copy(out, sum)
+		return out
+	}
+	t.Cleanup(func() { argon2Key = real })
+	return &calls
 }

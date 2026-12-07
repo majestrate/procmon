@@ -1,0 +1,147 @@
+//go:build linux && (amd64 || arm64)
+
+package oauth
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"sync"
+	"time"
+)
+
+const (
+	// argonCacheTTL is how long a successful secret check stays in the set.
+	// A later use extends that deadline by the same amount.
+	argonCacheTTL = time.Hour
+	// argonCachePurge is how often expired entries are dropped. A lookup
+	// also treats an expired entry as absent, so this only reclaims entries
+	// that nobody asks for.
+	argonCachePurge = time.Minute
+)
+
+// argonSet is a decaying set of successful secret and hash digests.
+// The secret itself is not retained. A removed or replaced client misses
+// because the stored hash is part of the digest.
+type argonSet struct {
+	mu       sync.Mutex
+	ttl      time.Duration
+	items    map[[32]byte]time.Time
+	clock    time.Time
+	done     chan struct{}
+	stopOnce sync.Once
+}
+
+func newArgonSet(ttl, purgeEvery time.Duration) *argonSet {
+	s := &argonSet{
+		ttl:   ttl,
+		items: make(map[[32]byte]time.Time),
+		done:  make(chan struct{}),
+	}
+	if purgeEvery > 0 {
+		go s.loop(purgeEvery)
+	}
+	return s
+}
+
+var argonCache = newArgonSet(argonCacheTTL, argonCachePurge)
+
+func (s *argonSet) loop(every time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-tick.C:
+			s.purge()
+		}
+	}
+}
+
+func (s *argonSet) stop() {
+	s.stopOnce.Do(func() { close(s.done) })
+}
+
+func (s *argonSet) current() time.Time {
+	if s.clock.IsZero() {
+		return time.Now()
+	}
+	return s.clock
+}
+
+func (s *argonSet) setClock(t time.Time) {
+	s.mu.Lock()
+	s.clock = t
+	s.mu.Unlock()
+}
+
+func argonCacheKey(secret, encoded string) [32]byte {
+	h := sha256.New()
+	h.Write([]byte("argon2i-ok\x00"))
+	var n [8]byte
+	binary.BigEndian.PutUint64(n[:], uint64(len(secret)))
+	h.Write(n[:])
+	h.Write([]byte(secret))
+	binary.BigEndian.PutUint64(n[:], uint64(len(encoded)))
+	h.Write(n[:])
+	h.Write([]byte(encoded))
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+func (s *argonSet) has(key [32]byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exp, ok := s.items[key]
+	if !ok {
+		return false
+	}
+	if !exp.After(s.current()) {
+		delete(s.items, key)
+		return false
+	}
+	return true
+}
+
+func (s *argonSet) add(key [32]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items[key] = s.current().Add(s.ttl)
+}
+
+// keepalive extends a live entry's deadline by extra.
+// An absent or already expired entry is left unchanged, as is a non-positive extra.
+func (s *argonSet) keepalive(key [32]byte, extra time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exp, ok := s.items[key]
+	if !ok || extra <= 0 || !exp.After(s.current()) {
+		return
+	}
+	s.items[key] = exp.Add(extra)
+}
+
+func (s *argonSet) purge() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.current()
+	for key, exp := range s.items {
+		if !exp.After(now) {
+			delete(s.items, key)
+		}
+	}
+}
+
+func (s *argonSet) len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.items)
+}
+
+func (s *argonSet) expiry(key [32]byte) (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exp, ok := s.items[key]
+	return exp, ok
+}
