@@ -18,22 +18,23 @@ const (
 	counterWalks   = 2
 )
 
-// Metric is one drained aggregate: a container cgroup, a process id, a
-// thread id, a parent process id, a user id, the name captured for that
-// thread, and a syscall number. Pid and Ppid are thread group ids. Uid is the
-// host user id. Calls is the number of entries. Errors counts returns in
-// [-4095, -1]. TotalNs is the sum of time spent inside those calls.
+// Metric is one drained aggregate: a container cgroup, the task's leaf cgroup,
+// a process id, a thread id, a parent process id, a user id, the name captured
+// for that thread, and a syscall number. Pid and Ppid are thread group ids.
+// Uid is the host user id. Calls is the number of entries. Errors counts
+// returns in [-4095, -1]. TotalNs is the sum of time spent inside those calls.
 type Metric struct {
-	CgroupID uint64
-	Pid      uint32
-	Tid      uint32
-	Ppid     uint32
-	Uid      uint32
-	Comm     string
-	Syscall  uint32
-	Calls    uint64
-	Errors   uint64
-	TotalNs  uint64
+	CgroupID     uint64
+	LeafCgroupID uint64
+	Pid          uint32
+	Tid          uint32
+	Ppid         uint32
+	Uid          uint32
+	Comm         string
+	Syscall      uint32
+	Calls        uint64
+	Errors       uint64
+	TotalNs      uint64
 }
 
 // Counters are diagnostic totals maintained beside the metric map.
@@ -247,13 +248,14 @@ func (c *Collector) readCounters() (Counters, error) {
 
 func sumMetric(key monitorMetricKey, vals []monitorMetricVal) Metric {
 	m := Metric{
-		CgroupID: key.CgroupId,
-		Pid:      key.Pid,
-		Tid:      key.Tid,
-		Ppid:     key.Ppid,
-		Uid:      key.Uid,
-		Comm:     commString(key.Comm),
-		Syscall:  key.SyscallNr,
+		CgroupID:     key.CgroupId,
+		LeafCgroupID: key.LeafCgroupId,
+		Pid:          key.Pid,
+		Tid:          key.Tid,
+		Ppid:         key.Ppid,
+		Uid:          key.Uid,
+		Comm:         commString(key.Comm),
+		Syscall:      key.SyscallNr,
 	}
 	for _, v := range vals {
 		m.Calls += v.Calls

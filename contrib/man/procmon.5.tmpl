@@ -21,23 +21,40 @@ counts returns in [\-4095, \-1], and
 is the sum of time spent in the call.
 .SH TABLES
 .EX
-pid_comm(id, pid, tid, ppid, uid, comm)
+pid_comm(id, pid, tid, ppid, uid, comm, cgroup_path)
+container_users(container, uid, container_uid, username, updated_at)
 syscall_stats(window_start, window_end, container, cgroup_id, pid_comm_id,
               syscall_nr, syscall_name, calls, errors, total_ns)
 collector_flushes(window_start, window_end, container_count, row_count,
                   calls, errors, dropped, walks)
-process_forks(container, cgroup_id, parent_pid, parent_uid, parent_comm,
-              child_pid, child_uid, child_comm, first_seen, last_seen)  -- view
+process_forks(container, cgroup_id, parent_pid, parent_uid,
+              parent_container_uid, parent_username, parent_comm,
+              child_pid, child_uid, child_container_uid, child_username,
+              child_comm, child_cgroup_path, first_seen, last_seen)  -- view
 .EE
 .PP
 .B pid_comm
 is the intersection of process id, thread id, parent process id, user id,
-and the name captured for that thread.
-One thread can have more than one name or user id, and one name is shared
-by many threads.
+the name captured for that thread, and the container-relative
+.B cgroup_path
+(for example
+.B /system.slice/nginx.service
+or
+.BR /user.slice/user-1000.slice/session-1.scope ).
+One thread can have more than one name, user id, or cgroup path, and one
+name is shared by many threads.
 .B syscall_stats
 references
 .BR pid_comm .
+.B container_users
+stores best-effort informational
+.B container_uid
+and
+.B username
+metadata resolved from
+.B /proc/<pid>/uid_map
+and
+.BR /proc/<pid>/root/etc/passwd .
 A null
 .B pid
 is a sample migrated from a database that did not record process ids.

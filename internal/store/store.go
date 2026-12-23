@@ -20,8 +20,10 @@ import (
 
 // Sample is one aggregate row for a flush window.
 // Pid is the thread group id, Tid is the thread id, Ppid is the parent thread
-// group id, Uid is the host user id, and Comm is the name captured for that
-// thread. All five are stored in pid_comm; syscall_stats holds that row's id.
+// group id, Uid is the host user id, Comm is the name captured for that
+// thread, and CgroupPath is the container-relative cgroup path (e.g. "/",
+// "/system.slice/nginx.service", "/user.slice/user-1000.slice/session-1.scope").
+// All six are stored in pid_comm; syscall_stats holds that row's id.
 // Window bounds are unix nanoseconds.
 type Sample struct {
 	Container   string
@@ -31,11 +33,21 @@ type Sample struct {
 	Ppid        uint32
 	Uid         uint32
 	Comm        string
+	CgroupPath  string
 	SyscallNr   uint32
 	SyscallName string
 	Calls       uint64
 	Errors      uint64
 	TotalNs     uint64
+}
+
+// ContainerUser is one best-effort host UID -> (container UID, username)
+// metadata entry resolved for a container.
+type ContainerUser struct {
+	Container    string
+	Uid          uint32
+	ContainerUid *uint32
+	Username     *string
 }
 
 // FlushMeta is one row in collector_flushes.
@@ -103,6 +115,9 @@ func (s *Store) Write(windowStart, windowEnd time.Time, samples []Sample, meta F
 		if c := strings.Compare(a.Comm, b.Comm); c != 0 {
 			return c
 		}
+		if c := strings.Compare(a.CgroupPath, b.CgroupPath); c != 0 {
+			return c
+		}
 		return cmp.Compare(a.SyscallNr, b.SyscallNr)
 	})
 
@@ -144,7 +159,7 @@ func (s *Store) Write(windowStart, windowEnd time.Time, samples []Sample, meta F
 	end := windowEnd.UnixNano()
 	names := make(map[pidCommKey]int64, len(samples))
 	for _, sm := range samples {
-		nameID, err := pidCommID(selectNameStmt, insertNameStmt, names, sm.Pid, sm.Tid, sm.Ppid, sm.Uid, sm.Comm)
+		nameID, err := pidCommID(selectNameStmt, insertNameStmt, names, sm.Pid, sm.Tid, sm.Ppid, sm.Uid, sm.Comm, sm.CgroupPath)
 		if err != nil {
 			return err
 		}
@@ -198,35 +213,70 @@ func (s *Store) execRetention(tx *sql.Tx, cutoff int64) error {
 }
 
 type pidCommKey struct {
-	pid  uint32
-	tid  uint32
-	ppid uint32
-	uid  uint32
-	comm string
+	pid        uint32
+	tid        uint32
+	ppid       uint32
+	uid        uint32
+	comm       string
+	cgroupPath string
 }
 
 // pidCommID returns the intersection row for this process id, thread id,
-// parent process id, user id, and name, inserting it when unseen.
+// parent process id, user id, name, and cgroup path, inserting it when unseen.
 // Existing threads hit the covering index via lookup first so steady-state
 // flushes avoid write-path conflict checks on every sample.
-func pidCommID(lookup, insert *sql.Stmt, seen map[pidCommKey]int64, pid, tid, ppid, uid uint32, comm string) (int64, error) {
-	key := pidCommKey{pid: pid, tid: tid, ppid: ppid, uid: uid, comm: comm}
+func pidCommID(lookup, insert *sql.Stmt, seen map[pidCommKey]int64, pid, tid, ppid, uid uint32, comm, cgroupPath string) (int64, error) {
+	key := pidCommKey{pid: pid, tid: tid, ppid: ppid, uid: uid, comm: comm, cgroupPath: cgroupPath}
 	if id, ok := seen[key]; ok {
 		return id, nil
 	}
 	var id int64
-	err := lookup.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm).Scan(&id)
+	err := lookup.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm, cgroupPath).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		err = insert.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm).Scan(&id)
+		err = insert.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm, cgroupPath).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
-			err = lookup.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm).Scan(&id)
+			err = lookup.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm, cgroupPath).Scan(&id)
 		}
 	}
 	if err != nil {
-		return 0, fmt.Errorf("pid %d tid %d ppid %d uid %d comm %q: %w", pid, tid, ppid, uid, comm, err)
+		return 0, fmt.Errorf("pid %d tid %d ppid %d uid %d comm %q cgroup_path %q: %w", pid, tid, ppid, uid, comm, cgroupPath, err)
 	}
 	seen[key] = id
 	return id, nil
+}
+
+// UpsertContainerUsers records best-effort host UID -> (container UID, username)
+// mappings for informational enrichment. Existing non-null fields are preserved
+// when an update omits them.
+func (s *Store) UpsertContainerUsers(users []ContainerUser, updatedAt time.Time) error {
+	if len(users) == 0 {
+		return nil
+	}
+	stmt, err := s.stmts.Get("upsert_container_user")
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	upsert := tx.Stmt(stmt)
+	ts := updatedAt.UnixNano()
+	for _, u := range users {
+		var cid sql.NullInt64
+		if u.ContainerUid != nil {
+			cid = sql.NullInt64{Int64: int64(*u.ContainerUid), Valid: true}
+		}
+		var name sql.NullString
+		if u.Username != nil && *u.Username != "" {
+			name = sql.NullString{String: *u.Username, Valid: true}
+		}
+		if _, err := upsert.Exec(u.Container, int64(u.Uid), cid, name, ts); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // SetRetain changes how long flushed rows are kept. Zero keeps every row.

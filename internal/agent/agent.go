@@ -23,10 +23,15 @@ type Agent struct {
 	Collector *bpf.Collector
 	Store     *store.Store
 	Discover  lxc.Discoverer
+	ProcRoot  string
 
 	Known  map[uint64]lxc.Container
 	Epoch  uint32
 	Window time.Time
+
+	subcgroups     map[uint64]map[uint64]string
+	users          map[uint64]*lxc.ContainerUsers
+	persistedUsers map[containerUIDKey]struct{}
 
 	pending       []batch
 	dbPath        string
@@ -34,6 +39,11 @@ type Agent struct {
 	discoverEvery time.Duration
 	vacuumEvery   time.Duration
 	vacuumOnStart bool
+}
+
+type containerUIDKey struct {
+	container string
+	uid       uint32
 }
 
 type batch struct {
@@ -178,6 +188,7 @@ func (a *Agent) apply(cfg config.Settings) error {
 		old := a.Store
 		a.Store = opened
 		a.dbPath = cfg.DB
+		a.persistedUsers = nil
 		_ = old.Close()
 	} else {
 		a.Store.SetRetain(cfg.Retain)
@@ -218,6 +229,9 @@ func (a *Agent) start() error {
 	}
 	a.Known = found
 	a.Window = time.Now()
+	for _, c := range found {
+		a.refreshContainerMetadata(c, a.Window)
+	}
 	logContainers(found)
 	return nil
 }
@@ -244,6 +258,8 @@ func (a *Agent) reconcile(now time.Time) error {
 		if err := a.Collector.Unwatch(id); err != nil {
 			return err
 		}
+		delete(a.subcgroups, id)
+		delete(a.users, id)
 	}
 	for _, id := range added {
 		if err := a.Collector.Watch(id); err != nil {
@@ -258,6 +274,9 @@ func (a *Agent) reconcile(now time.Time) error {
 		return err
 	}
 	a.Known = found
+	for _, id := range added {
+		a.refreshContainerMetadata(found[id], now)
+	}
 	slog.Info("lxc container set changed", "added", len(added), "removed", len(removed), "epoch", a.Epoch)
 	logContainers(found)
 	return nil
@@ -280,7 +299,7 @@ func (a *Agent) Flush(now time.Time) error {
 	if err != nil {
 		slog.Warn("reading bpf counters", "err", err)
 	}
-	samples := a.toSamples(metrics)
+	samples := a.toSamples(metrics, now)
 	var calls, errors uint64
 	for _, sm := range samples {
 		calls += sm.Calls
@@ -322,16 +341,77 @@ func (a *Agent) writePending() error {
 	return nil
 }
 
-func (a *Agent) toSamples(metrics []bpf.Metric) []store.Sample {
+func (a *Agent) refreshContainerMetadata(c lxc.Container, now time.Time) {
+	if a.subcgroups == nil {
+		a.subcgroups = make(map[uint64]map[uint64]string)
+	}
+	if subs, err := lxc.ScanSubcgroups(c.Path, a.Discover.Prefix); err != nil {
+		slog.Debug("scan container subcgroups", "container", c.Name, "err", err)
+	} else {
+		a.subcgroups[c.ID] = subs
+	}
+	cu, err := lxc.ResolveUsers(c.Path, a.Discover.Prefix, a.ProcRoot)
+	if err != nil {
+		slog.Debug("resolve container users", "container", c.Name, "err", err)
+		return
+	}
+	if cu.PasswdErr != nil {
+		slog.Debug("read container passwd", "container", c.Name, "err", cu.PasswdErr)
+	}
+	if a.users == nil {
+		a.users = make(map[uint64]*lxc.ContainerUsers)
+	}
+	a.users[c.ID] = cu
+	if a.Store == nil || len(cu.ByHostUID) == 0 {
+		return
+	}
+	batch := make([]store.ContainerUser, 0, len(cu.ByHostUID))
+	for _, entry := range cu.ByHostUID {
+		cid := entry.ContainerUID
+		uname := entry.Username
+		batch = append(batch, store.ContainerUser{
+			Container:    c.Name,
+			Uid:          entry.HostUID,
+			ContainerUid: &cid,
+			Username:     &uname,
+		})
+	}
+	if err := a.Store.UpsertContainerUsers(batch, now); err != nil {
+		slog.Warn("upsert container users", "container", c.Name, "err", err)
+		return
+	}
+	if a.persistedUsers == nil {
+		a.persistedUsers = make(map[containerUIDKey]struct{})
+	}
+	for _, u := range batch {
+		a.persistedUsers[containerUIDKey{container: u.Container, uid: u.Uid}] = struct{}{}
+	}
+}
+
+func (a *Agent) toSamples(metrics []bpf.Metric, now time.Time) []store.Sample {
 	out := make([]store.Sample, 0, len(metrics))
+	refreshedCgroups := make(map[uint64]bool)
+	refreshedUsers := make(map[uint64]bool)
+	var newUsers []store.ContainerUser
+	queuedUsers := make(map[containerUIDKey]struct{})
+
 	for _, m := range metrics {
 		if m.Calls == 0 && m.Errors == 0 && m.TotalNs == 0 {
 			continue
 		}
 		name := fmt.Sprintf("cgroup:%d", m.CgroupID)
-		if c, ok := a.Known[m.CgroupID]; ok {
+		c, known := a.Known[m.CgroupID]
+		if known {
 			name = c.Name
 		}
+
+		cgPath := a.resolveCgroupPath(c, known, m.CgroupID, m.LeafCgroupID, refreshedCgroups)
+		if known {
+			if u, ok := a.resolveUserForFlush(c, m.Uid, refreshedUsers, queuedUsers); ok {
+				newUsers = append(newUsers, u)
+			}
+		}
+
 		out = append(out, store.Sample{
 			Container:   name,
 			CgroupID:    m.CgroupID,
@@ -340,6 +420,7 @@ func (a *Agent) toSamples(metrics []bpf.Metric) []store.Sample {
 			Ppid:        m.Ppid,
 			Uid:         m.Uid,
 			Comm:        m.Comm,
+			CgroupPath:  cgPath,
 			SyscallNr:   m.Syscall,
 			SyscallName: syscalls.Name(m.Syscall),
 			Calls:       m.Calls,
@@ -347,7 +428,86 @@ func (a *Agent) toSamples(metrics []bpf.Metric) []store.Sample {
 			TotalNs:     m.TotalNs,
 		})
 	}
+
+	if len(newUsers) > 0 && a.Store != nil {
+		if err := a.Store.UpsertContainerUsers(newUsers, now); err != nil {
+			slog.Warn("upsert container users", "err", err)
+		} else {
+			if a.persistedUsers == nil {
+				a.persistedUsers = make(map[containerUIDKey]struct{})
+			}
+			for _, u := range newUsers {
+				a.persistedUsers[containerUIDKey{container: u.Container, uid: u.Uid}] = struct{}{}
+			}
+		}
+	}
 	return out
+}
+
+func (a *Agent) resolveCgroupPath(c lxc.Container, known bool, cgroupID, leafID uint64, refreshed map[uint64]bool) string {
+	if leafID == 0 {
+		return ""
+	}
+	if subs := a.subcgroups[cgroupID]; subs != nil {
+		if p, ok := subs[leafID]; ok {
+			return p
+		}
+	}
+	if known && !refreshed[cgroupID] {
+		refreshed[cgroupID] = true
+		if subs, err := lxc.ScanSubcgroups(c.Path, a.Discover.Prefix); err == nil {
+			if a.subcgroups == nil {
+				a.subcgroups = make(map[uint64]map[uint64]string)
+			}
+			a.subcgroups[cgroupID] = subs
+			if p, ok := subs[leafID]; ok {
+				return p
+			}
+		}
+	}
+	if leafID == cgroupID {
+		return "/"
+	}
+	return ""
+}
+
+func (a *Agent) resolveUserForFlush(c lxc.Container, hostUID uint32, refreshed map[uint64]bool, queued map[containerUIDKey]struct{}) (store.ContainerUser, bool) {
+	key := containerUIDKey{container: c.Name, uid: hostUID}
+	if _, ok := a.persistedUsers[key]; ok {
+		return store.ContainerUser{}, false
+	}
+	if _, ok := queued[key]; ok {
+		return store.ContainerUser{}, false
+	}
+	cu := a.users[c.ID]
+	hasNamed := false
+	if cu != nil {
+		_, hasNamed = cu.ByHostUID[hostUID]
+	}
+	if !hasNamed && !refreshed[c.ID] {
+		refreshed[c.ID] = true
+		if fresh, err := lxc.ResolveUsers(c.Path, a.Discover.Prefix, a.ProcRoot); err == nil {
+			if a.users == nil {
+				a.users = make(map[uint64]*lxc.ContainerUsers)
+			}
+			a.users[c.ID] = fresh
+			cu = fresh
+		}
+	}
+	cid, uname, ok := cu.Lookup(hostUID)
+	if !ok {
+		return store.ContainerUser{}, false
+	}
+	queued[key] = struct{}{}
+	u := store.ContainerUser{
+		Container:    c.Name,
+		Uid:          hostUID,
+		ContainerUid: &cid,
+	}
+	if uname != "" {
+		u.Username = &uname
+	}
+	return u, true
 }
 
 func logContainers(found map[uint64]lxc.Container) {

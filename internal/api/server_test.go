@@ -27,13 +27,21 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	}
 	oldEnd := frozen.Add(-48 * time.Hour)
 	if err := w.Write(oldEnd.Add(-time.Minute), oldEnd, []store.Sample{{
-		Container: "web", CgroupID: 7, Pid: 111, Tid: 8, Ppid: 1, Uid: 0, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 9,
+		Container: "web", CgroupID: 7, Pid: 111, Tid: 8, Ppid: 1, Uid: 0, Comm: "nginx", CgroupPath: "/system.slice/nginx.service", SyscallNr: 0, SyscallName: "read", Calls: 9,
 	}}, store.FlushMeta{ContainerCount: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Write(frozen.Add(-time.Minute), frozen, []store.Sample{{
-		Container: "web", CgroupID: 7, Pid: 4242, Tid: 4243, Ppid: 111, Uid: 33, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 4, Errors: 1, TotalNs: 20,
+		Container: "web", CgroupID: 7, Pid: 4242, Tid: 4243, Ppid: 111, Uid: 33, Comm: "nginx", CgroupPath: "/system.slice/nginx.service", SyscallNr: 0, SyscallName: "read", Calls: 4, Errors: 1, TotalNs: 20,
 	}}, store.FlushMeta{ContainerCount: 1, Walks: 2}); err != nil {
+		t.Fatal(err)
+	}
+	cid0, cid33 := uint32(0), uint32(33)
+	rootName, wwwName := "root", "www-data"
+	if err := w.UpsertContainerUsers([]store.ContainerUser{
+		{Container: "web", Uid: 0, ContainerUid: &cid0, Username: &rootName},
+		{Container: "web", Uid: 33, ContainerUid: &cid33, Username: &wwwName},
+	}, frozen); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Close(); err != nil {
@@ -328,15 +336,20 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	}
 	var forksBody struct {
 		Forks []struct {
-			Container  string  `json:"container"`
-			ParentPid  uint32  `json:"parent_pid"`
-			ParentUid  *uint32 `json:"parent_uid"`
-			ParentComm *string `json:"parent_comm"`
-			ChildPid   uint32  `json:"child_pid"`
-			ChildUid   *uint32 `json:"child_uid"`
-			ChildComm  string  `json:"child_comm"`
-			FirstSeen  string  `json:"first_seen"`
-			LastSeen   string  `json:"last_seen"`
+			Container          string  `json:"container"`
+			ParentPid          uint32  `json:"parent_pid"`
+			ParentUid          *uint32 `json:"parent_uid"`
+			ParentContainerUid *uint32 `json:"parent_container_uid"`
+			ParentUsername     *string `json:"parent_username"`
+			ParentComm         *string `json:"parent_comm"`
+			ChildPid           uint32  `json:"child_pid"`
+			ChildUid           *uint32 `json:"child_uid"`
+			ChildContainerUid  *uint32 `json:"child_container_uid"`
+			ChildUsername      *string `json:"child_username"`
+			ChildComm          string  `json:"child_comm"`
+			ChildCgroupPath    *string `json:"child_cgroup_path"`
+			FirstSeen          string  `json:"first_seen"`
+			LastSeen           string  `json:"last_seen"`
 		} `json:"forks"`
 	}
 	if err := json.Unmarshal(forksRec.Body.Bytes(), &forksBody); err != nil {
@@ -344,8 +357,13 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	}
 	if len(forksBody.Forks) != 1 || forksBody.Forks[0].ParentPid != 111 ||
 		forksBody.Forks[0].ParentUid == nil || *forksBody.Forks[0].ParentUid != 0 ||
+		forksBody.Forks[0].ParentContainerUid == nil || *forksBody.Forks[0].ParentContainerUid != 0 ||
+		forksBody.Forks[0].ParentUsername == nil || *forksBody.Forks[0].ParentUsername != "root" ||
 		forksBody.Forks[0].ParentComm == nil || *forksBody.Forks[0].ParentComm != "nginx" ||
 		forksBody.Forks[0].ChildPid != 4242 || forksBody.Forks[0].ChildUid == nil || *forksBody.Forks[0].ChildUid != 33 ||
+		forksBody.Forks[0].ChildContainerUid == nil || *forksBody.Forks[0].ChildContainerUid != 33 ||
+		forksBody.Forks[0].ChildUsername == nil || *forksBody.Forks[0].ChildUsername != "www-data" ||
+		forksBody.Forks[0].ChildCgroupPath == nil || *forksBody.Forks[0].ChildCgroupPath != "/system.slice/nginx.service" ||
 		forksBody.Forks[0].ChildComm != "nginx" {
 		t.Fatalf("forks = %+v", forksBody.Forks)
 	}
@@ -355,7 +373,7 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	if noProcs.Code != http.StatusUnauthorized {
 		t.Fatalf("processes missing token status = %d", noProcs.Code)
 	}
-	procsReq := httptest.NewRequest(http.MethodGet, "/stats/v1/processes?container=web&ppid=111&uid=33&since=1h", nil)
+	procsReq := httptest.NewRequest(http.MethodGet, "/stats/v1/processes?container=web&ppid=111&uid=33&cgroup_path=/system.slice/nginx.service&since=1h", nil)
 	procsReq.Header.Set("Authorization", "Bearer "+issued.AccessToken)
 	procsRec := httptest.NewRecorder()
 	h.ServeHTTP(procsRec, procsReq)
@@ -364,16 +382,19 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	}
 	var procsBody struct {
 		Processes []struct {
-			Container string  `json:"container"`
-			Pid       *uint32 `json:"pid"`
-			Ppid      *uint32 `json:"ppid"`
-			Uid       *uint32 `json:"uid"`
-			Comm      string  `json:"comm"`
-			Threads   uint64  `json:"threads"`
-			Syscalls  uint64  `json:"syscalls"`
-			Calls     uint64  `json:"calls"`
-			Errors    uint64  `json:"errors"`
-			TotalNs   uint64  `json:"total_ns"`
+			Container    string  `json:"container"`
+			Pid          *uint32 `json:"pid"`
+			Ppid         *uint32 `json:"ppid"`
+			Uid          *uint32 `json:"uid"`
+			ContainerUid *uint32 `json:"container_uid"`
+			Username     *string `json:"username"`
+			Comm         string  `json:"comm"`
+			CgroupPath   *string `json:"cgroup_path"`
+			Threads      uint64  `json:"threads"`
+			Syscalls     uint64  `json:"syscalls"`
+			Calls        uint64  `json:"calls"`
+			Errors       uint64  `json:"errors"`
+			TotalNs      uint64  `json:"total_ns"`
 		} `json:"processes"`
 	}
 	if err := json.Unmarshal(procsRec.Body.Bytes(), &procsBody); err != nil {
@@ -382,6 +403,9 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	if len(procsBody.Processes) != 1 || procsBody.Processes[0].Pid == nil || *procsBody.Processes[0].Pid != 4242 ||
 		procsBody.Processes[0].Ppid == nil || *procsBody.Processes[0].Ppid != 111 ||
 		procsBody.Processes[0].Uid == nil || *procsBody.Processes[0].Uid != 33 ||
+		procsBody.Processes[0].ContainerUid == nil || *procsBody.Processes[0].ContainerUid != 33 ||
+		procsBody.Processes[0].Username == nil || *procsBody.Processes[0].Username != "www-data" ||
+		procsBody.Processes[0].CgroupPath == nil || *procsBody.Processes[0].CgroupPath != "/system.slice/nginx.service" ||
 		procsBody.Processes[0].Threads != 1 || procsBody.Processes[0].Syscalls != 1 || procsBody.Processes[0].Calls != 4 {
 		t.Fatalf("processes = %+v", procsBody.Processes)
 	}
@@ -400,16 +424,20 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	}
 	var uidsBody struct {
 		UIDs []struct {
-			Container string `json:"container"`
-			Uid       uint32 `json:"uid"`
-			Processes uint64 `json:"processes"`
-			Calls     uint64 `json:"calls"`
+			Container    string  `json:"container"`
+			Uid          uint32  `json:"uid"`
+			ContainerUid *uint32 `json:"container_uid"`
+			Username     *string `json:"username"`
+			Processes    uint64  `json:"processes"`
+			Calls        uint64  `json:"calls"`
 		} `json:"uids"`
 	}
 	if err := json.Unmarshal(uidsRec.Body.Bytes(), &uidsBody); err != nil {
 		t.Fatal(err)
 	}
 	if len(uidsBody.UIDs) != 1 || uidsBody.UIDs[0].Container != "web" || uidsBody.UIDs[0].Uid != 33 ||
+		uidsBody.UIDs[0].ContainerUid == nil || *uidsBody.UIDs[0].ContainerUid != 33 ||
+		uidsBody.UIDs[0].Username == nil || *uidsBody.UIDs[0].Username != "www-data" ||
 		uidsBody.UIDs[0].Processes != 1 || uidsBody.UIDs[0].Calls != 4 {
 		t.Fatalf("uids = %+v", uidsBody.UIDs)
 	}

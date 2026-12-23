@@ -2,7 +2,7 @@
 # version and Debian revision. Older entries keep the version they
 # were released as.
 - semver: "{{.DebianVersion}}"
-  date: "2026-12-23T16:53:00Z"
+  date: "2026-12-23T18:55:00Z"
   packager: "Jeff Becker <jeff@lokinet.io>"
   deb:
     urgency: medium
@@ -11,6 +11,7 @@
   changes:
     - note: "Track process uid and parent PID (ppid) in eBPF, pid_comm, and GET /v1/syscall-stats."
     - note: "Add process_forks SQL view and authenticated GET /v1/forks, GET /v1/processes, and GET /v1/uids endpoints."
+    - note: "Record container-relative cgroup paths (systemd slices/units, filterable via cgroup_path) and best-effort container_uid/username metadata from /proc/<pid>/uid_map and /proc/<pid>/root/etc/passwd."
     - note: "Optimize SQLite indexes, fork and container-scoped queries, and write path."
     - note: "Validate eBPF support and tracepoint attach on daemon startup and fail fast if unavailable."
 - semver: "0.4.2-1"

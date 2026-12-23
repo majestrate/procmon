@@ -10,11 +10,12 @@
 // picks the innermost watched id so nested LXC is attributed to the inner
 // container. Docker and lxc.monitor.* are never inserted, so they contribute
 // nothing. Counts live in a per-CPU hash until userspace drains them.
-// The hash key is the payload cgroup, the thread group id (userspace pid),
-// the thread id, the parent thread group id (userspace ppid), the user id,
-// the comm captured at entry, and the syscall number.
-// ppid, uid, and comm stay in the key so a reparent, setuid, or rename does
-// not merge two identities into one total.
+// The hash key is the payload cgroup, the task's leaf cgroup, the thread
+// group id (userspace pid), the thread id, the parent thread group id
+// (userspace ppid), the user id, the comm captured at entry, and the syscall
+// number. leaf_cgroup_id, ppid, uid, and comm stay in the key so a cgroup
+// move, reparent, setuid, or rename does not merge two identities into one
+// total.
 
 #include <linux/bpf.h>
 #include <linux/types.h>
@@ -43,6 +44,7 @@ struct task_struct {
 
 struct metric_key {
 	__u64 cgroup_id;
+	__u64 leaf_cgroup_id;
 	__u32 pid;
 	__u32 tid;
 	__u32 ppid;
@@ -61,6 +63,7 @@ struct metric_val {
 struct inflight_val {
 	__u64 start_ns;
 	__u64 cgroup_id;
+	__u64 leaf_cgroup_id;
 	__u32 pid;
 	__u32 tid;
 	__u32 ppid;
@@ -154,8 +157,9 @@ static __always_inline __u32 current_epoch(void)
 
 /* Returns the watched LXC payload cgroup id, or 0 when this task is outside
  * every watched container. A later (deeper) match wins so nested LXC is
- * charged to the inner payload. */
-static __always_inline __u64 resolve_container(void)
+ * charged to the inner payload. Writes the task's leaf cgroup id into
+ * leaf_out on match. */
+static __always_inline __u64 resolve_container(__u64 *leaf_out)
 {
 	__u32 ep = current_epoch();
 	if (ep == 0)
@@ -175,8 +179,10 @@ static __always_inline __u64 resolve_container(void)
 		__u64 container = cached->container_cgid;
 		if (container == 0)
 			return 0;
-		if (bpf_map_lookup_elem(&lxc_cgroups, &container))
+		if (bpf_map_lookup_elem(&lxc_cgroups, &container)) {
+			*leaf_out = leaf;
 			return container;
+		}
 	}
 
 	incr_counter(CNT_WALKS);
@@ -193,6 +199,8 @@ static __always_inline __u64 resolve_container(void)
 	fresh.container_cgid = found;
 	fresh.epoch = ep;
 	bpf_map_update_elem(&task_cache, &pid_tgid, &fresh, BPF_ANY);
+	if (found != 0)
+		*leaf_out = leaf;
 	return found;
 }
 
@@ -229,6 +237,7 @@ static __always_inline void metric_from(const struct inflight_val *inf,
 	struct metric_key key = {};
 
 	key.cgroup_id = inf->cgroup_id;
+	key.leaf_cgroup_id = inf->leaf_cgroup_id;
 	key.pid = inf->pid;
 	key.tid = inf->tid;
 	key.ppid = inf->ppid;
@@ -242,19 +251,21 @@ SEC("tracepoint/raw_syscalls/sys_enter")
 int trace_enter(struct sys_enter_ctx *ctx)
 {
 	__u64 cg;
+	__u64 leaf = 0;
 	__u64 pid_tgid;
 	struct inflight_val inf = {};
 
 	if (ctx->id < 0)
 		return 0;
 
-	cg = resolve_container();
+	cg = resolve_container(&leaf);
 	if (cg == 0)
 		return 0;
 
 	pid_tgid = bpf_get_current_pid_tgid();
 	inf.start_ns = bpf_ktime_get_ns();
 	inf.cgroup_id = cg;
+	inf.leaf_cgroup_id = leaf;
 	/* High half is the thread group id, which userspace calls the pid.
 	 * Low half is the thread id. */
 	inf.pid = pid_tgid >> 32;
@@ -288,6 +299,7 @@ int trace_exit(struct sys_exit_ctx *ctx)
 
 	copy.start_ns = inf->start_ns;
 	copy.cgroup_id = inf->cgroup_id;
+	copy.leaf_cgroup_id = inf->leaf_cgroup_id;
 	copy.pid = inf->pid;
 	copy.tid = inf->tid;
 	copy.ppid = inf->ppid;

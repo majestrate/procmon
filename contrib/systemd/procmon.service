@@ -40,9 +40,11 @@ Group=root
 # kernels return EACCES from perf_event_open when
 # kernel.perf_event_paranoid is above 2 unless the caller holds
 # CAP_SYS_ADMIN. CAP_SYS_RESOURCE covers RLIMIT_MEMLOCK on kernels
-# that still charge it.
-AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN CAP_SYS_RESOURCE
-CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN CAP_SYS_RESOURCE
+# that still charge it. CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH allow
+# best-effort reads of /proc/<pid>/uid_map and /proc/<pid>/root/etc/passwd
+# to enrich container UIDs with container-namespace UIDs and usernames.
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN CAP_SYS_RESOURCE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN CAP_SYS_RESOURCE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
 LimitMEMLOCK=infinity
 
 StateDirectory=procmon
@@ -61,7 +63,9 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true
 ProtectControlGroups=true
-ProtectProc=invisible
+# /proc/<pid>/uid_map and /proc/<pid>/root/etc/passwd are read best-effort
+# for container username metadata, so other tasks' /proc entries stay visible.
+ProtectProc=default
 RestrictSUIDSGID=true
 RestrictRealtime=true
 RestrictNamespaces=true

@@ -14,28 +14,30 @@ import (
 )
 
 type monitorInflightVal struct {
-	_         structs.HostLayout
-	StartNs   uint64
-	CgroupId  uint64
-	Pid       uint32
-	Tid       uint32
-	Ppid      uint32
-	Uid       uint32
-	SyscallNr uint32
-	Pad       uint32
-	Comm      [16]int8
+	_            structs.HostLayout
+	StartNs      uint64
+	CgroupId     uint64
+	LeafCgroupId uint64
+	Pid          uint32
+	Tid          uint32
+	Ppid         uint32
+	Uid          uint32
+	SyscallNr    uint32
+	Pad          uint32
+	Comm         [16]int8
 }
 
 type monitorMetricKey struct {
-	_         structs.HostLayout
-	CgroupId  uint64
-	Pid       uint32
-	Tid       uint32
-	Ppid      uint32
-	Uid       uint32
-	SyscallNr uint32
-	Pad       uint32
-	Comm      [16]int8
+	_            structs.HostLayout
+	CgroupId     uint64
+	LeafCgroupId uint64
+	Pid          uint32
+	Tid          uint32
+	Ppid         uint32
+	Uid          uint32
+	SyscallNr    uint32
+	Pad          uint32
+	Comm         [16]int8
 }
 
 type monitorMetricVal struct {

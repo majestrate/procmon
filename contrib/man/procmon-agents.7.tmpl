@@ -37,8 +37,8 @@ userland entries, and to
 so a finished task is dropped.
 .SH METRICS
 Aggregates stay in a per-CPU kernel hash keyed by payload cgroup id,
-thread-group id, thread id, parent thread-group id, host user id,
-the comm captured when the call starts, and
+leaf cgroup id, thread-group id, thread id, parent thread-group id,
+host user id, the comm captured when the call starts, and
 the host syscall number.
 amd64 uses the x86-64 table.
 arm64 uses the aarch64 table.
@@ -52,11 +52,30 @@ via CO-RE.
 The low half of
 .B bpf_get_current_uid_gid
 is the host user id.
+The leaf cgroup id is resolved against cgroupfs to a container-relative
+.B cgroup_path
+(such as
+.B /system.slice/nginx.service
+or
+.BR /user.slice/user-1000.slice/session-1.scope ),
+and
+.B container_users
+stores best-effort informational
+.B container_uid
+and
+.B username
+metadata resolved from
+.B /proc/<pid>/uid_map
+and
+.B /proc/<pid>/root/etc/passwd
+via
+.BR os.OpenRoot .
+.BR leaf_cgroup_id ,
 .BR ppid ,
 .BR uid ,
 and
 .B comm
-stay in the key so a reparent, setuid, or rename does not merge two identities.
+stay in the key so a cgroup move, reparent, setuid, or rename does not merge two identities.
 .B calls
 is the number of entries,
 .B errors
@@ -85,9 +104,10 @@ and run only from
 .B procmon-api
 does not migrate.
 It refuses a database that has no
-.B syscall_stats
+.BR syscall_stats ,
+.BR pid_comm ,
 or
-.B pid_comm
+.B container_users
 table.
 .SH SQL
 Runtime SQL is an embedded file, one statement per file, prepared when

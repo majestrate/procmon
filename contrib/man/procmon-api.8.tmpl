@@ -230,6 +230,7 @@ also accepts
 .BR ppid ,
 .BR uid ,
 .BR comm ,
+.BR cgroup_path ,
 and
 .BR syscall .
 .B pid
@@ -240,6 +241,15 @@ is the thread id,
 is the parent thread-group id, and
 .B uid
 is the host user id.
+.B cgroup_path
+is the container-relative cgroup path (such as
+.BR /system.slice/nginx.service ).
+Responses also include best-effort informational
+.BR container_uid ,
+.BR username ,
+and
+.B cgroup_path
+fields when available.
 A row recorded before process ids were collected has a null
 .BR pid .
 A row recorded before thread ids were collected has a null
@@ -257,6 +267,7 @@ accepts
 .BR ppid ,
 .BR uid ,
 .BR comm ,
+.BR cgroup_path ,
 .BR since ,
 .BR until ,
 and

@@ -485,34 +485,45 @@ func TestWindowRangeUsesIndex(t *testing.T) {
 		[]any{int64(0), int64(9), 10},
 		"SEARCH collector_flushes USING INDEX idx_collector_flushes_window_end")
 	assertSearch(t, r, "sql/read/syscall_stats.sql",
-		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
-		"SEARCH s USING INDEX idx_syscall_stats_window_end")
+		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_window_end",
+		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/syscall_stats_by_container.sql",
-		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
-		"SEARCH s USING INDEX idx_syscall_stats_container_window")
+		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_container_window",
+		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/syscall_stats_by_container_syscall.sql",
-		[]any{"web", "read", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
-		"SEARCH s USING INDEX idx_syscall_stats_container")
+		[]any{"web", "read", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_container",
+		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/forks.sql",
 		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
 		"SEARCH s USING INDEX idx_syscall_stats_window_end",
-		"SEARCH pm USING COVERING INDEX idx_pid_comm_pid")
+		"SEARCH pm USING COVERING INDEX idx_pid_comm_pid",
+		"SEARCH pu USING PRIMARY KEY",
+		"SEARCH cu USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/forks_by_container.sql",
 		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
 		"SEARCH s USING INDEX idx_syscall_stats_container_window",
-		"SEARCH pm USING COVERING INDEX idx_pid_comm_pid")
+		"SEARCH pm USING COVERING INDEX idx_pid_comm_pid",
+		"SEARCH pu USING PRIMARY KEY",
+		"SEARCH cu USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/processes.sql",
-		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
-		"SEARCH s USING INDEX idx_syscall_stats_window_end")
+		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_window_end",
+		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/processes_by_container.sql",
-		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
-		"SEARCH s USING INDEX idx_syscall_stats_container_window")
+		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_container_window",
+		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/uids.sql",
 		[]any{int64(0), int64(9), 10},
-		"SEARCH s USING INDEX idx_syscall_stats_window_end")
+		"SEARCH s USING INDEX idx_syscall_stats_window_end",
+		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/uids_by_container.sql",
 		[]any{"web", int64(0), int64(9), 10},
-		"SEARCH s USING INDEX idx_syscall_stats_container_window")
+		"SEARCH s USING INDEX idx_syscall_stats_container_window",
+		"SEARCH u USING PRIMARY KEY")
 	assertQueryPlan(t, r,
 		`SELECT * FROM process_forks WHERE parent_pid = ?`,
 		[]any{int64(1)},
@@ -623,5 +634,117 @@ func TestReadOnlyPragmasOnEachConnection(t *testing.T) {
 	close(errCh)
 	for err := range errCh {
 		t.Error(err)
+	}
+}
+
+func TestReadOnlyContainerUsersAndCgroupPath(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	w, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Unix(1_700_000_000, 0).UTC()
+	samples := []Sample{
+		{
+			Container: "web", CgroupID: 7, Pid: 100, Tid: 100, Ppid: 1, Uid: 100000,
+			Comm: "nginx", CgroupPath: "/system.slice/nginx.service",
+			SyscallNr: 0, SyscallName: "read", Calls: 10,
+		},
+		{
+			Container: "web", CgroupID: 7, Pid: 200, Tid: 200, Ppid: 100, Uid: 100033,
+			Comm: "nginx", CgroupPath: "/system.slice/nginx.service",
+			SyscallNr: 1, SyscallName: "write", Calls: 20,
+		},
+		{
+			Container: "web", CgroupID: 7, Pid: 300, Tid: 300, Ppid: 1, Uid: 101000,
+			Comm: "bash", CgroupPath: "/user.slice/user-1000.slice/session-1.scope",
+			SyscallNr: 0, SyscallName: "read", Calls: 5,
+		},
+	}
+	if err := w.Write(base, base.Add(time.Second), samples, FlushMeta{ContainerCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	cid0, cid33, cid1000 := uint32(0), uint32(33), uint32(1000)
+	rootName, wwwName := "root", "www-data"
+	if err := w.UpsertContainerUsers([]ContainerUser{
+		{Container: "web", Uid: 100000, ContainerUid: &cid0, Username: &rootName},
+		{Container: "web", Uid: 100033, ContainerUid: &cid33, Username: &wwwName},
+		{Container: "web", Uid: 101000, ContainerUid: &cid1000},
+	}, base); err != nil {
+		t.Fatal(err)
+	}
+	// Upserting with nil Username preserves existing username.
+	if err := w.UpsertContainerUsers([]ContainerUser{
+		{Container: "web", Uid: 100033, ContainerUid: &cid33},
+	}, base.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := context.Background()
+
+	// Filter SyscallStats by cgroup_path.
+	stats, err := r.SyscallStats(ctx, StatsFilter{
+		Container:  "web",
+		CgroupPath: "/user.slice/user-1000.slice/session-1.scope",
+		Limit:      10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats) != 1 || stats[0].Comm != "bash" ||
+		stats[0].CgroupPath == nil || *stats[0].CgroupPath != "/user.slice/user-1000.slice/session-1.scope" ||
+		stats[0].ContainerUid == nil || *stats[0].ContainerUid != 1000 || stats[0].Username != nil {
+		t.Fatalf("filtered stats = %+v", stats)
+	}
+
+	// Processes includes username, container_uid, and cgroup_path.
+	procs, err := r.Processes(ctx, ProcessFilter{
+		Container:  "web",
+		CgroupPath: "/system.slice/nginx.service",
+		Limit:      10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(procs) != 2 ||
+		procs[0].Username == nil || *procs[0].Username != "www-data" ||
+		procs[0].ContainerUid == nil || *procs[0].ContainerUid != 33 ||
+		procs[0].CgroupPath == nil || *procs[0].CgroupPath != "/system.slice/nginx.service" {
+		t.Fatalf("procs = %+v", procs)
+	}
+
+	// UIDs includes container_uid and username.
+	uids, err := r.UIDs(ctx, UIDFilter{Container: "web", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(uids) != 3 ||
+		uids[0].Username == nil || *uids[0].Username != "root" || *uids[0].ContainerUid != 0 ||
+		uids[1].Username == nil || *uids[1].Username != "www-data" || *uids[1].ContainerUid != 33 ||
+		uids[2].Username != nil || *uids[2].ContainerUid != 1000 {
+		t.Fatalf("uids = %+v", uids)
+	}
+
+	// Forks includes parent/child container_uid, username, and child_cgroup_path.
+	parent := uint32(100)
+	forks, err := r.Forks(ctx, ForkFilter{Container: "web", ParentPid: &parent, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(forks) != 1 ||
+		forks[0].ParentUsername == nil || *forks[0].ParentUsername != "root" ||
+		forks[0].ParentContainerUid == nil || *forks[0].ParentContainerUid != 0 ||
+		forks[0].ChildUsername == nil || *forks[0].ChildUsername != "www-data" ||
+		forks[0].ChildContainerUid == nil || *forks[0].ChildContainerUid != 33 ||
+		forks[0].ChildCgroupPath == nil || *forks[0].ChildCgroupPath != "/system.slice/nginx.service" {
+		t.Fatalf("forks = %+v", forks)
 	}
 }

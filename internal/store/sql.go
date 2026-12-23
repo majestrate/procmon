@@ -38,6 +38,7 @@ var writeQueries = []string{
 	"insert_pid_comm",
 	"insert_syscall_stats",
 	"select_pid_comm",
+	"upsert_container_user",
 	"vacuum",
 	"wal_checkpoint",
 }
@@ -101,7 +102,7 @@ func readStatements(db *sql.DB) (sqlstmt.Set, error) {
 		set.Close()
 		return nil, err
 	}
-	for _, table := range []string{"syscall_stats", "pid_comm"} {
+	for _, table := range []string{"syscall_stats", "pid_comm", "container_users"} {
 		var n int
 		if err := exists.QueryRow(table).Scan(&n); err != nil {
 			set.Close()

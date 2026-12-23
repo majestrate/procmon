@@ -3,10 +3,15 @@ SELECT
     r.cgroup_id,
     r.parent_pid,
     p.uid AS parent_uid,
+    pu.container_uid AS parent_container_uid,
+    pu.username AS parent_username,
     p.comm AS parent_comm,
     r.child_pid,
     r.child_uid,
+    cu.container_uid AS child_container_uid,
+    cu.username AS child_username,
     r.child_comm,
+    r.child_cgroup_path,
     r.first_seen,
     r.last_seen
 FROM (
@@ -17,6 +22,7 @@ FROM (
         c.pid AS child_pid,
         c.uid AS child_uid,
         c.comm AS child_comm,
+        NULLIF(c.cgroup_path, '') AS child_cgroup_path,
         MIN(s.window_start) AS first_seen,
         MAX(s.window_end) AS last_seen
     FROM syscall_stats AS s
@@ -30,8 +36,8 @@ FROM (
       AND (? = 0 OR c.comm = ?)
       AND s.window_end >= ?
       AND s.window_end <= ?
-    GROUP BY s.container, s.cgroup_id, c.ppid, c.pid, c.uid, c.comm
-    ORDER BY last_seen DESC, s.container, c.ppid, c.pid, c.uid, c.comm
+    GROUP BY s.container, s.cgroup_id, c.ppid, c.pid, c.uid, c.comm, c.cgroup_path
+    ORDER BY last_seen DESC, s.container, c.ppid, c.pid, c.uid, c.comm, c.cgroup_path
     LIMIT ?
 ) AS r
 LEFT JOIN pid_comm AS p ON p.id = (
@@ -41,4 +47,6 @@ LEFT JOIN pid_comm AS p ON p.id = (
     ORDER BY (pm.tid = pm.pid) DESC, pm.id ASC
     LIMIT 1
 )
-ORDER BY r.last_seen DESC, r.container, r.parent_pid, r.child_pid, r.child_uid, r.child_comm
+LEFT JOIN container_users AS pu ON pu.container = r.container AND pu.uid = p.uid
+LEFT JOIN container_users AS cu ON cu.container = r.container AND cu.uid = r.child_uid
+ORDER BY r.last_seen DESC, r.container, r.parent_pid, r.child_pid, r.child_uid, r.child_comm, r.child_cgroup_path

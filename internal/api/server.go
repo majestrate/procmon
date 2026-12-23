@@ -109,6 +109,7 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 		Ppid:        f.ppid,
 		Uid:         f.uid,
 		Comm:        f.comm,
+		CgroupPath:  f.cgroupPath,
 		SyscallName: f.syscall,
 		Since:       f.since,
 		Until:       f.until,
@@ -122,18 +123,21 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 	out := make([]statJSON, 0, len(stats))
 	for _, st := range stats {
 		out = append(out, statJSON{
-			Container:   st.Container,
-			CgroupID:    st.CgroupID,
-			Pid:         st.Pid,
-			Tid:         st.Tid,
-			Ppid:        st.Ppid,
-			Uid:         st.Uid,
-			Comm:        st.Comm,
-			SyscallNr:   st.SyscallNr,
-			SyscallName: st.SyscallName,
-			Calls:       st.Calls,
-			Errors:      st.Errors,
-			TotalNs:     st.TotalNs,
+			Container:    st.Container,
+			CgroupID:     st.CgroupID,
+			Pid:          st.Pid,
+			Tid:          st.Tid,
+			Ppid:         st.Ppid,
+			Uid:          st.Uid,
+			ContainerUid: st.ContainerUid,
+			Username:     st.Username,
+			Comm:         st.Comm,
+			CgroupPath:   st.CgroupPath,
+			SyscallNr:    st.SyscallNr,
+			SyscallName:  st.SyscallName,
+			Calls:        st.Calls,
+			Errors:       st.Errors,
+			TotalNs:      st.TotalNs,
 		})
 	}
 	writeJSON(w, http.StatusOK, statsResponse{SyscallStats: out})
@@ -146,15 +150,16 @@ func (s *Server) serveProcesses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	procs, err := s.reader.Processes(r.Context(), store.ProcessFilter{
-		Container: f.container,
-		Pid:       f.pid,
-		Tid:       f.tid,
-		Ppid:      f.ppid,
-		Uid:       f.uid,
-		Comm:      f.comm,
-		Since:     f.since,
-		Until:     f.until,
-		Limit:     f.limit,
+		Container:  f.container,
+		Pid:        f.pid,
+		Tid:        f.tid,
+		Ppid:       f.ppid,
+		Uid:        f.uid,
+		Comm:       f.comm,
+		CgroupPath: f.cgroupPath,
+		Since:      f.since,
+		Until:      f.until,
+		Limit:      f.limit,
 	})
 	if err != nil {
 		slog.Error("processes query", "err", err)
@@ -164,19 +169,22 @@ func (s *Server) serveProcesses(w http.ResponseWriter, r *http.Request) {
 	out := make([]processJSON, 0, len(procs))
 	for _, p := range procs {
 		out = append(out, processJSON{
-			Container: p.Container,
-			CgroupID:  p.CgroupID,
-			Pid:       p.Pid,
-			Ppid:      p.Ppid,
-			Uid:       p.Uid,
-			Comm:      p.Comm,
-			Threads:   p.Threads,
-			Syscalls:  p.Syscalls,
-			Calls:     p.Calls,
-			Errors:    p.Errors,
-			TotalNs:   p.TotalNs,
-			FirstSeen: formatTime(p.FirstSeen),
-			LastSeen:  formatTime(p.LastSeen),
+			Container:    p.Container,
+			CgroupID:     p.CgroupID,
+			Pid:          p.Pid,
+			Ppid:         p.Ppid,
+			Uid:          p.Uid,
+			ContainerUid: p.ContainerUid,
+			Username:     p.Username,
+			Comm:         p.Comm,
+			CgroupPath:   p.CgroupPath,
+			Threads:      p.Threads,
+			Syscalls:     p.Syscalls,
+			Calls:        p.Calls,
+			Errors:       p.Errors,
+			TotalNs:      p.TotalNs,
+			FirstSeen:    formatTime(p.FirstSeen),
+			LastSeen:     formatTime(p.LastSeen),
 		})
 	}
 	writeJSON(w, http.StatusOK, processesResponse{Processes: out})
@@ -202,14 +210,16 @@ func (s *Server) serveUIDs(w http.ResponseWriter, r *http.Request) {
 	out := make([]uidJSON, 0, len(uids))
 	for _, u := range uids {
 		out = append(out, uidJSON{
-			Container: u.Container,
-			CgroupID:  u.CgroupID,
-			Uid:       u.Uid,
-			Processes: u.Processes,
-			Calls:     u.Calls,
-			Errors:    u.Errors,
-			FirstSeen: formatTime(u.FirstSeen),
-			LastSeen:  formatTime(u.LastSeen),
+			Container:    u.Container,
+			CgroupID:     u.CgroupID,
+			Uid:          u.Uid,
+			ContainerUid: u.ContainerUid,
+			Username:     u.Username,
+			Processes:    u.Processes,
+			Calls:        u.Calls,
+			Errors:       u.Errors,
+			FirstSeen:    formatTime(u.FirstSeen),
+			LastSeen:     formatTime(u.LastSeen),
 		})
 	}
 	writeJSON(w, http.StatusOK, uidsResponse{UIDs: out})
@@ -230,16 +240,21 @@ func (s *Server) serveForks(w http.ResponseWriter, r *http.Request) {
 	out := make([]forkJSON, 0, len(forks))
 	for _, fk := range forks {
 		out = append(out, forkJSON{
-			Container:  fk.Container,
-			CgroupID:   fk.CgroupID,
-			ParentPid:  fk.ParentPid,
-			ParentUid:  fk.ParentUid,
-			ParentComm: fk.ParentComm,
-			ChildPid:   fk.ChildPid,
-			ChildUid:   fk.ChildUid,
-			ChildComm:  fk.ChildComm,
-			FirstSeen:  formatTime(fk.FirstSeen),
-			LastSeen:   formatTime(fk.LastSeen),
+			Container:          fk.Container,
+			CgroupID:           fk.CgroupID,
+			ParentPid:          fk.ParentPid,
+			ParentUid:          fk.ParentUid,
+			ParentContainerUid: fk.ParentContainerUid,
+			ParentUsername:     fk.ParentUsername,
+			ParentComm:         fk.ParentComm,
+			ChildPid:           fk.ChildPid,
+			ChildUid:           fk.ChildUid,
+			ChildContainerUid:  fk.ChildContainerUid,
+			ChildUsername:      fk.ChildUsername,
+			ChildComm:          fk.ChildComm,
+			ChildCgroupPath:    fk.ChildCgroupPath,
+			FirstSeen:          formatTime(fk.FirstSeen),
+			LastSeen:           formatTime(fk.LastSeen),
 		})
 	}
 	writeJSON(w, http.StatusOK, forksResponse{Forks: out})
@@ -293,16 +308,17 @@ func (s *Server) serveFlushes(w http.ResponseWriter, r *http.Request) {
 }
 
 type queryFilter struct {
-	container string
-	pid       *uint32
-	tid       *uint32
-	ppid      *uint32
-	uid       *uint32
-	comm      string
-	syscall   string
-	since     time.Time
-	until     time.Time
-	limit     int
+	container  string
+	pid        *uint32
+	tid        *uint32
+	ppid       *uint32
+	uid        *uint32
+	comm       string
+	cgroupPath string
+	syscall    string
+	since      time.Time
+	until      time.Time
+	limit      int
 }
 
 func (s *Server) filter(r *http.Request, withSeries bool) (queryFilter, error) {
@@ -359,6 +375,7 @@ func (s *Server) filter(r *http.Request, withSeries bool) (queryFilter, error) {
 			f.uid = &uid
 		}
 		f.comm = q.Get("comm")
+		f.cgroupPath = q.Get("cgroup_path")
 		f.syscall = q.Get("syscall")
 	}
 	return f, nil
@@ -435,18 +452,21 @@ type statsResponse struct {
 }
 
 type statJSON struct {
-	Container   string  `json:"container"`
-	CgroupID    uint64  `json:"cgroup_id"`
-	Pid         *uint32 `json:"pid"`
-	Tid         *uint32 `json:"tid"`
-	Ppid        *uint32 `json:"ppid"`
-	Uid         *uint32 `json:"uid"`
-	Comm        string  `json:"comm"`
-	SyscallNr   uint32  `json:"syscall_nr"`
-	SyscallName string  `json:"syscall_name"`
-	Calls       uint64  `json:"calls"`
-	Errors      uint64  `json:"errors"`
-	TotalNs     uint64  `json:"total_ns"`
+	Container    string  `json:"container"`
+	CgroupID     uint64  `json:"cgroup_id"`
+	Pid          *uint32 `json:"pid"`
+	Tid          *uint32 `json:"tid"`
+	Ppid         *uint32 `json:"ppid"`
+	Uid          *uint32 `json:"uid"`
+	ContainerUid *uint32 `json:"container_uid"`
+	Username     *string `json:"username"`
+	Comm         string  `json:"comm"`
+	CgroupPath   *string `json:"cgroup_path"`
+	SyscallNr    uint32  `json:"syscall_nr"`
+	SyscallName  string  `json:"syscall_name"`
+	Calls        uint64  `json:"calls"`
+	Errors       uint64  `json:"errors"`
+	TotalNs      uint64  `json:"total_ns"`
 }
 
 type processesResponse struct {
@@ -454,19 +474,22 @@ type processesResponse struct {
 }
 
 type processJSON struct {
-	Container string  `json:"container"`
-	CgroupID  uint64  `json:"cgroup_id"`
-	Pid       *uint32 `json:"pid"`
-	Ppid      *uint32 `json:"ppid"`
-	Uid       *uint32 `json:"uid"`
-	Comm      string  `json:"comm"`
-	Threads   uint64  `json:"threads"`
-	Syscalls  uint64  `json:"syscalls"`
-	Calls     uint64  `json:"calls"`
-	Errors    uint64  `json:"errors"`
-	TotalNs   uint64  `json:"total_ns"`
-	FirstSeen string  `json:"first_seen"`
-	LastSeen  string  `json:"last_seen"`
+	Container    string  `json:"container"`
+	CgroupID     uint64  `json:"cgroup_id"`
+	Pid          *uint32 `json:"pid"`
+	Ppid         *uint32 `json:"ppid"`
+	Uid          *uint32 `json:"uid"`
+	ContainerUid *uint32 `json:"container_uid"`
+	Username     *string `json:"username"`
+	Comm         string  `json:"comm"`
+	CgroupPath   *string `json:"cgroup_path"`
+	Threads      uint64  `json:"threads"`
+	Syscalls     uint64  `json:"syscalls"`
+	Calls        uint64  `json:"calls"`
+	Errors       uint64  `json:"errors"`
+	TotalNs      uint64  `json:"total_ns"`
+	FirstSeen    string  `json:"first_seen"`
+	LastSeen     string  `json:"last_seen"`
 }
 
 type uidsResponse struct {
@@ -474,14 +497,16 @@ type uidsResponse struct {
 }
 
 type uidJSON struct {
-	Container string `json:"container"`
-	CgroupID  uint64 `json:"cgroup_id"`
-	Uid       uint32 `json:"uid"`
-	Processes uint64 `json:"processes"`
-	Calls     uint64 `json:"calls"`
-	Errors    uint64 `json:"errors"`
-	FirstSeen string `json:"first_seen"`
-	LastSeen  string `json:"last_seen"`
+	Container    string  `json:"container"`
+	CgroupID     uint64  `json:"cgroup_id"`
+	Uid          uint32  `json:"uid"`
+	ContainerUid *uint32 `json:"container_uid"`
+	Username     *string `json:"username"`
+	Processes    uint64  `json:"processes"`
+	Calls        uint64  `json:"calls"`
+	Errors       uint64  `json:"errors"`
+	FirstSeen    string  `json:"first_seen"`
+	LastSeen     string  `json:"last_seen"`
 }
 
 type forksResponse struct {
@@ -489,16 +514,21 @@ type forksResponse struct {
 }
 
 type forkJSON struct {
-	Container  string  `json:"container"`
-	CgroupID   uint64  `json:"cgroup_id"`
-	ParentPid  uint32  `json:"parent_pid"`
-	ParentUid  *uint32 `json:"parent_uid"`
-	ParentComm *string `json:"parent_comm"`
-	ChildPid   uint32  `json:"child_pid"`
-	ChildUid   *uint32 `json:"child_uid"`
-	ChildComm  string  `json:"child_comm"`
-	FirstSeen  string  `json:"first_seen"`
-	LastSeen   string  `json:"last_seen"`
+	Container          string  `json:"container"`
+	CgroupID           uint64  `json:"cgroup_id"`
+	ParentPid          uint32  `json:"parent_pid"`
+	ParentUid          *uint32 `json:"parent_uid"`
+	ParentContainerUid *uint32 `json:"parent_container_uid"`
+	ParentUsername     *string `json:"parent_username"`
+	ParentComm         *string `json:"parent_comm"`
+	ChildPid           uint32  `json:"child_pid"`
+	ChildUid           *uint32 `json:"child_uid"`
+	ChildContainerUid  *uint32 `json:"child_container_uid"`
+	ChildUsername      *string `json:"child_username"`
+	ChildComm          string  `json:"child_comm"`
+	ChildCgroupPath    *string `json:"child_cgroup_path"`
+	FirstSeen          string  `json:"first_seen"`
+	LastSeen           string  `json:"last_seen"`
 }
 
 type syscallsResponse struct {

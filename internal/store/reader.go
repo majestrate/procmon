@@ -30,6 +30,7 @@ type StatsFilter struct {
 	Ppid        *uint32
 	Uid         *uint32
 	Comm        string
+	CgroupPath  string
 	SyscallName string
 	Since       time.Time
 	Until       time.Time
@@ -39,52 +40,61 @@ type StatsFilter struct {
 // SyscallStat is syscall_stats summed across flush windows.
 // Pid is nil for rows migrated from a database that did not record process
 // ids. Tid is nil when the sample predates thread ids. Ppid and Uid are nil
-// when the sample predates parent pid and user id collection.
+// when the sample predates parent pid and user id collection. ContainerUid,
+// Username, and CgroupPath are optional informational metadata.
 type SyscallStat struct {
-	Container   string
-	CgroupID    uint64
-	Pid         *uint32
-	Tid         *uint32
-	Ppid        *uint32
-	Uid         *uint32
-	Comm        string
-	SyscallNr   uint32
-	SyscallName string
-	Calls       uint64
-	Errors      uint64
-	TotalNs     uint64
+	Container    string
+	CgroupID     uint64
+	Pid          *uint32
+	Tid          *uint32
+	Ppid         *uint32
+	Uid          *uint32
+	ContainerUid *uint32
+	Username     *string
+	Comm         string
+	CgroupPath   *string
+	SyscallNr    uint32
+	SyscallName  string
+	Calls        uint64
+	Errors       uint64
+	TotalNs      uint64
 }
 
 // ProcessFilter selects rolled-up process rows. Zero times are unbounded.
 // A nil Pid, Tid, Ppid, or Uid does not filter. Limit must be positive.
 type ProcessFilter struct {
-	Container string
-	Pid       *uint32
-	Tid       *uint32
-	Ppid      *uint32
-	Uid       *uint32
-	Comm      string
-	Since     time.Time
-	Until     time.Time
-	Limit     int
+	Container  string
+	Pid        *uint32
+	Tid        *uint32
+	Ppid       *uint32
+	Uid        *uint32
+	Comm       string
+	CgroupPath string
+	Since      time.Time
+	Until      time.Time
+	Limit      int
 }
 
 // Process is one rolled-up process summary across flush windows and threads.
 // Pid, Ppid, and Uid are nil for rows migrated from older schemas.
+// ContainerUid, Username, and CgroupPath are optional informational metadata.
 type Process struct {
-	Container string
-	CgroupID  uint64
-	Pid       *uint32
-	Ppid      *uint32
-	Uid       *uint32
-	Comm      string
-	Threads   uint64
-	Syscalls  uint64
-	Calls     uint64
-	Errors    uint64
-	TotalNs   uint64
-	FirstSeen time.Time
-	LastSeen  time.Time
+	Container    string
+	CgroupID     uint64
+	Pid          *uint32
+	Ppid         *uint32
+	Uid          *uint32
+	ContainerUid *uint32
+	Username     *string
+	Comm         string
+	CgroupPath   *string
+	Threads      uint64
+	Syscalls     uint64
+	Calls        uint64
+	Errors       uint64
+	TotalNs      uint64
+	FirstSeen    time.Time
+	LastSeen     time.Time
 }
 
 // UIDFilter selects distinct user ids observed in [Since, Until).
@@ -97,15 +107,18 @@ type UIDFilter struct {
 }
 
 // ContainerUID is one distinct host user id observed inside a container.
+// ContainerUid and Username are optional informational metadata.
 type ContainerUID struct {
-	Container string
-	CgroupID  uint64
-	Uid       uint32
-	Processes uint64
-	Calls     uint64
-	Errors    uint64
-	FirstSeen time.Time
-	LastSeen  time.Time
+	Container    string
+	CgroupID     uint64
+	Uid          uint32
+	ContainerUid *uint32
+	Username     *string
+	Processes    uint64
+	Calls        uint64
+	Errors       uint64
+	FirstSeen    time.Time
+	LastSeen     time.Time
 }
 
 // ForkFilter selects process_forks view rows. Zero times are unbounded.
@@ -123,18 +136,24 @@ type ForkFilter struct {
 
 // ProcessFork is one row from the process_forks view.
 // ParentUid and ParentComm are nil when the parent process was not observed
-// inside a watched container.
+// inside a watched container. Container UIDs, usernames, and ChildCgroupPath
+// are optional informational metadata.
 type ProcessFork struct {
-	Container  string
-	CgroupID   uint64
-	ParentPid  uint32
-	ParentUid  *uint32
-	ParentComm *string
-	ChildPid   uint32
-	ChildUid   *uint32
-	ChildComm  string
-	FirstSeen  time.Time
-	LastSeen   time.Time
+	Container          string
+	CgroupID           uint64
+	ParentPid          uint32
+	ParentUid          *uint32
+	ParentContainerUid *uint32
+	ParentUsername     *string
+	ParentComm         *string
+	ChildPid           uint32
+	ChildUid           *uint32
+	ChildContainerUid  *uint32
+	ChildUsername      *string
+	ChildComm          string
+	ChildCgroupPath    *string
+	FirstSeen          time.Time
+	LastSeen           time.Time
 }
 
 // Flush is one collector_flushes row.
@@ -195,6 +214,14 @@ func u32Ptr(v sql.NullInt64, name string) (*uint32, error) {
 	return &n, nil
 }
 
+func strPtr(v sql.NullString) *string {
+	if !v.Valid || v.String == "" {
+		return nil
+	}
+	s := v.String
+	return &s
+}
+
 // SyscallStats returns aggregates for windows with window_end in [Since, Until).
 func (r *Reader) SyscallStats(ctx context.Context, f StatsFilter) ([]SyscallStat, error) {
 	if f.Limit < 1 {
@@ -218,8 +245,13 @@ func (r *Reader) SyscallStats(ctx context.Context, f StatsFilter) ([]SyscallStat
 	for rows.Next() {
 		var s SyscallStat
 		var cgroup, nr, calls, errors, total int64
-		var pid, tid, ppid, uid sql.NullInt64
-		if err := rows.Scan(&s.Container, &cgroup, &pid, &tid, &ppid, &uid, &s.Comm, &nr, &s.SyscallName, &calls, &errors, &total); err != nil {
+		var pid, tid, ppid, uid, containerUid sql.NullInt64
+		var username, cgroupPath sql.NullString
+		if err := rows.Scan(
+			&s.Container, &cgroup, &pid, &tid, &ppid, &uid,
+			&containerUid, &username, &s.Comm, &cgroupPath,
+			&nr, &s.SyscallName, &calls, &errors, &total,
+		); err != nil {
 			return nil, err
 		}
 		s.CgroupID = uint64(cgroup)
@@ -239,6 +271,12 @@ func (r *Reader) SyscallStats(ctx context.Context, f StatsFilter) ([]SyscallStat
 		if err != nil {
 			return nil, err
 		}
+		s.ContainerUid, err = u32Ptr(containerUid, "container_uid")
+		if err != nil {
+			return nil, err
+		}
+		s.Username = strPtr(username)
+		s.CgroupPath = strPtr(cgroupPath)
 		s.SyscallNr = uint32(nr)
 		s.Calls = uint64(calls)
 		s.Errors = uint64(errors)
@@ -272,9 +310,11 @@ func (r *Reader) Processes(ctx context.Context, f ProcessFilter) ([]Process, err
 	for rows.Next() {
 		var p Process
 		var cgroup, threads, syscalls, calls, errors, total, firstSeen, lastSeen int64
-		var pid, ppid, uid sql.NullInt64
+		var pid, ppid, uid, containerUid sql.NullInt64
+		var username, cgroupPath sql.NullString
 		if err := rows.Scan(
-			&p.Container, &cgroup, &pid, &ppid, &uid, &p.Comm,
+			&p.Container, &cgroup, &pid, &ppid, &uid,
+			&containerUid, &username, &p.Comm, &cgroupPath,
 			&threads, &syscalls, &calls, &errors, &total, &firstSeen, &lastSeen,
 		); err != nil {
 			return nil, err
@@ -292,6 +332,12 @@ func (r *Reader) Processes(ctx context.Context, f ProcessFilter) ([]Process, err
 		if err != nil {
 			return nil, err
 		}
+		p.ContainerUid, err = u32Ptr(containerUid, "container_uid")
+		if err != nil {
+			return nil, err
+		}
+		p.Username = strPtr(username)
+		p.CgroupPath = strPtr(cgroupPath)
 		p.Threads = uint64(threads)
 		p.Syscalls = uint64(syscalls)
 		p.Calls = uint64(calls)
@@ -332,7 +378,12 @@ func (r *Reader) UIDs(ctx context.Context, f UIDFilter) ([]ContainerUID, error) 
 	for rows.Next() {
 		var u ContainerUID
 		var cgroup, uid, procs, calls, errors, firstSeen, lastSeen int64
-		if err := rows.Scan(&u.Container, &cgroup, &uid, &procs, &calls, &errors, &firstSeen, &lastSeen); err != nil {
+		var containerUid sql.NullInt64
+		var username sql.NullString
+		if err := rows.Scan(
+			&u.Container, &cgroup, &uid, &containerUid, &username,
+			&procs, &calls, &errors, &firstSeen, &lastSeen,
+		); err != nil {
 			return nil, err
 		}
 		if uid < 0 || uid > math.MaxUint32 {
@@ -340,6 +391,11 @@ func (r *Reader) UIDs(ctx context.Context, f UIDFilter) ([]ContainerUID, error) 
 		}
 		u.CgroupID = uint64(cgroup)
 		u.Uid = uint32(uid)
+		u.ContainerUid, err = u32Ptr(containerUid, "container_uid")
+		if err != nil {
+			return nil, err
+		}
+		u.Username = strPtr(username)
 		u.Processes = uint64(procs)
 		u.Calls = uint64(calls)
 		u.Errors = uint64(errors)
@@ -374,11 +430,13 @@ func (r *Reader) Forks(ctx context.Context, f ForkFilter) ([]ProcessFork, error)
 	for rows.Next() {
 		var fk ProcessFork
 		var cgroup, parentPid, childPid, firstSeen, lastSeen int64
-		var parentUid, childUid sql.NullInt64
-		var parentComm sql.NullString
+		var parentUid, parentContainerUid, childUid, childContainerUid sql.NullInt64
+		var parentUsername, parentComm, childUsername, childCgroupPath sql.NullString
 		if err := rows.Scan(
-			&fk.Container, &cgroup, &parentPid, &parentUid, &parentComm,
-			&childPid, &childUid, &fk.ChildComm, &firstSeen, &lastSeen,
+			&fk.Container, &cgroup,
+			&parentPid, &parentUid, &parentContainerUid, &parentUsername, &parentComm,
+			&childPid, &childUid, &childContainerUid, &childUsername, &fk.ChildComm, &childCgroupPath,
+			&firstSeen, &lastSeen,
 		); err != nil {
 			return nil, err
 		}
@@ -394,15 +452,23 @@ func (r *Reader) Forks(ctx context.Context, f ForkFilter) ([]ProcessFork, error)
 		if err != nil {
 			return nil, err
 		}
-		if parentComm.Valid {
-			c := parentComm.String
-			fk.ParentComm = &c
+		fk.ParentContainerUid, err = u32Ptr(parentContainerUid, "parent_container_uid")
+		if err != nil {
+			return nil, err
 		}
+		fk.ParentUsername = strPtr(parentUsername)
+		fk.ParentComm = strPtr(parentComm)
 		fk.ChildPid = uint32(childPid)
 		fk.ChildUid, err = u32Ptr(childUid, "child_uid")
 		if err != nil {
 			return nil, err
 		}
+		fk.ChildContainerUid, err = u32Ptr(childContainerUid, "child_container_uid")
+		if err != nil {
+			return nil, err
+		}
+		fk.ChildUsername = strPtr(childUsername)
+		fk.ChildCgroupPath = strPtr(childCgroupPath)
 		fk.FirstSeen = time.Unix(0, firstSeen).UTC()
 		fk.LastSeen = time.Unix(0, lastSeen).UTC()
 		out = append(out, fk)
@@ -494,6 +560,10 @@ func statsQuery(f StatsFilter, lo, hi int64) (string, []any) {
 	if f.Comm != "" {
 		commOn, comm = 1, f.Comm
 	}
+	cgOn, cgPath := 0, ""
+	if f.CgroupPath != "" {
+		cgOn, cgPath = 1, f.CgroupPath
+	}
 	if f.Container != "" && f.SyscallName != "" {
 		return "syscall_stats_by_container_syscall", []any{
 			f.Container,
@@ -503,6 +573,7 @@ func statsQuery(f StatsFilter, lo, hi int64) (string, []any) {
 			ppidOn, ppid,
 			uidOn, uid,
 			commOn, comm,
+			cgOn, cgPath,
 			lo, hi,
 			f.Limit,
 		}
@@ -515,6 +586,7 @@ func statsQuery(f StatsFilter, lo, hi int64) (string, []any) {
 			ppidOn, ppid,
 			uidOn, uid,
 			commOn, comm,
+			cgOn, cgPath,
 			lo, hi,
 			f.Limit,
 		}
@@ -529,6 +601,7 @@ func statsQuery(f StatsFilter, lo, hi int64) (string, []any) {
 		ppidOn, ppid,
 		uidOn, uid,
 		commOn, comm,
+		cgOn, cgPath,
 		nameOn, name,
 		lo, hi,
 		f.Limit,
@@ -556,6 +629,10 @@ func processQuery(f ProcessFilter, lo, hi int64) (string, []any) {
 	if f.Comm != "" {
 		commOn, comm = 1, f.Comm
 	}
+	cgOn, cgPath := 0, ""
+	if f.CgroupPath != "" {
+		cgOn, cgPath = 1, f.CgroupPath
+	}
 	if f.Container != "" {
 		return "processes_by_container", []any{
 			f.Container,
@@ -564,6 +641,7 @@ func processQuery(f ProcessFilter, lo, hi int64) (string, []any) {
 			ppidOn, ppid,
 			uidOn, uid,
 			commOn, comm,
+			cgOn, cgPath,
 			lo, hi,
 			f.Limit,
 		}
@@ -574,6 +652,7 @@ func processQuery(f ProcessFilter, lo, hi int64) (string, []any) {
 		ppidOn, ppid,
 		uidOn, uid,
 		commOn, comm,
+		cgOn, cgPath,
 		lo, hi,
 		f.Limit,
 	}
