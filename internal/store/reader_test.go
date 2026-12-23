@@ -323,6 +323,99 @@ func TestReadOnlyProcessForks(t *testing.T) {
 	}
 }
 
+func TestReadOnlyProcessesAndUIDs(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	w, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_700_000_000, 0).UTC()
+	t1 := t0.Add(30 * time.Second)
+	t2 := t1.Add(30 * time.Second)
+
+	if err := w.Write(t0, t1, []Sample{
+		{Container: "web", CgroupID: 7, Pid: 100, Tid: 100, Ppid: 1, Uid: 0, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 5, Errors: 1, TotalNs: 50},
+		{Container: "web", CgroupID: 7, Pid: 200, Tid: 200, Ppid: 100, Uid: 33, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 3, Errors: 0, TotalNs: 30},
+		{Container: "web", CgroupID: 7, Pid: 200, Tid: 201, Ppid: 100, Uid: 33, Comm: "nginx", SyscallNr: 1, SyscallName: "write", Calls: 4, Errors: 2, TotalNs: 40},
+		{Container: "db", CgroupID: 8, Pid: 300, Tid: 300, Ppid: 1, Uid: 999, Comm: "postgres", SyscallNr: 0, SyscallName: "read", Calls: 10, Errors: 0, TotalNs: 100},
+	}, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(t1, t2, []Sample{
+		{Container: "web", CgroupID: 7, Pid: 200, Tid: 200, Ppid: 100, Uid: 33, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 2, Errors: 0, TotalNs: 20},
+		{Container: "web", CgroupID: 7, Pid: 205, Tid: 205, Ppid: 100, Uid: 33, Comm: "helper", SyscallNr: 0, SyscallName: "read", Calls: 1, Errors: 0, TotalNs: 10},
+	}, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	ctx := context.Background()
+	ppid := uint32(100)
+	uid := uint32(33)
+	procs, err := r.Processes(ctx, ProcessFilter{Container: "web", Ppid: &ppid, Uid: &uid, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(procs) != 2 {
+		t.Fatalf("web ppid=100 uid=33 processes = %+v, want 2", procs)
+	}
+	// Ordered by calls DESC: pid 200 (9 calls, 2 threads, 2 syscalls) then pid 205 (1 call).
+	p0 := procs[0]
+	if p0.Pid == nil || *p0.Pid != 200 || p0.Ppid == nil || *p0.Ppid != 100 || p0.Uid == nil || *p0.Uid != 33 ||
+		p0.Comm != "nginx" || p0.Threads != 2 || p0.Syscalls != 2 || p0.Calls != 9 || p0.Errors != 2 || p0.TotalNs != 90 ||
+		!p0.FirstSeen.Equal(t0) || !p0.LastSeen.Equal(t2) {
+		t.Fatalf("rolled-up pid 200 = %+v", p0)
+	}
+
+	// Filter Processes by tid: only thread 201 of pid 200.
+	tid := uint32(201)
+	byTid, err := r.Processes(ctx, ProcessFilter{Tid: &tid, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byTid) != 1 || byTid[0].Threads != 1 || byTid[0].Calls != 4 || byTid[0].Errors != 2 {
+		t.Fatalf("processes tid=201 = %+v", byTid)
+	}
+
+	// Distinct UIDs in "web" across all time: uid 0 (1 proc) and uid 33 (2 procs: 200 and 205).
+	webUIDs, err := r.UIDs(ctx, UIDFilter{Container: "web", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(webUIDs) != 2 ||
+		webUIDs[0].Uid != 0 || webUIDs[0].Processes != 1 || webUIDs[0].Calls != 5 ||
+		webUIDs[1].Uid != 33 || webUIDs[1].Processes != 2 || webUIDs[1].Calls != 10 || webUIDs[1].Errors != 2 ||
+		!webUIDs[1].FirstSeen.Equal(t0) || !webUIDs[1].LastSeen.Equal(t2) {
+		t.Fatalf("web uids = %+v", webUIDs)
+	}
+
+	// Distinct UIDs in "web" during [t2, inf): only uid 33 was active in window 2.
+	recentWebUIDs, err := r.UIDs(ctx, UIDFilter{Container: "web", Since: t2, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recentWebUIDs) != 1 || recentWebUIDs[0].Uid != 33 || recentWebUIDs[0].Processes != 2 || recentWebUIDs[0].Calls != 3 {
+		t.Fatalf("recent web uids = %+v", recentWebUIDs)
+	}
+
+	// Distinct UIDs across all containers: db(999), web(0), web(33).
+	allUIDs, err := r.UIDs(ctx, UIDFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allUIDs) != 3 || allUIDs[0].Container != "db" || allUIDs[0].Uid != 999 || allUIDs[1].Uid != 0 || allUIDs[2].Uid != 33 {
+		t.Fatalf("all uids = %+v", allUIDs)
+	}
+}
+
 func TestWindowRangeUsesIndex(t *testing.T) {
 	path := t.TempDir() + "/metrics.db"
 	w, err := Open(path, 0)
@@ -408,6 +501,18 @@ func TestWindowRangeUsesIndex(t *testing.T) {
 		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
 		"SEARCH s USING INDEX idx_syscall_stats_container_window",
 		"SEARCH pm USING COVERING INDEX idx_pid_comm_pid")
+	assertSearch(t, r, "sql/read/processes.sql",
+		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_window_end")
+	assertSearch(t, r, "sql/read/processes_by_container.sql",
+		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_container_window")
+	assertSearch(t, r, "sql/read/uids.sql",
+		[]any{int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_window_end")
+	assertSearch(t, r, "sql/read/uids_by_container.sql",
+		[]any{"web", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_container_window")
 	assertQueryPlan(t, r,
 		`SELECT * FROM process_forks WHERE parent_pid = ?`,
 		[]any{int64(1)},

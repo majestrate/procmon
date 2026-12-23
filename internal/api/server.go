@@ -59,6 +59,8 @@ func (s *Server) Handler() http.Handler {
 	s.oauth.Register(mux)
 	mux.HandleFunc("GET "+s.oauth.Path("/openapi.json"), s.serveOpenAPI)
 	mux.Handle("GET "+s.oauth.Path("/v1/syscall-stats"), s.authed(http.HandlerFunc(s.serveStats)))
+	mux.Handle("GET "+s.oauth.Path("/v1/processes"), s.authed(http.HandlerFunc(s.serveProcesses)))
+	mux.Handle("GET "+s.oauth.Path("/v1/uids"), s.authed(http.HandlerFunc(s.serveUIDs)))
 	mux.Handle("GET "+s.oauth.Path("/v1/forks"), s.authed(http.HandlerFunc(s.serveForks)))
 	mux.Handle("GET "+s.oauth.Path("/v1/flushes"), s.authed(http.HandlerFunc(s.serveFlushes)))
 	mux.Handle("GET "+s.oauth.Path("/v1/syscalls"), s.authed(http.HandlerFunc(s.serveSyscalls)))
@@ -135,6 +137,82 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, statsResponse{SyscallStats: out})
+}
+
+func (s *Server) serveProcesses(w http.ResponseWriter, r *http.Request) {
+	f, err := s.filter(r, true)
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	procs, err := s.reader.Processes(r.Context(), store.ProcessFilter{
+		Container: f.container,
+		Pid:       f.pid,
+		Tid:       f.tid,
+		Ppid:      f.ppid,
+		Uid:       f.uid,
+		Comm:      f.comm,
+		Since:     f.since,
+		Until:     f.until,
+		Limit:     f.limit,
+	})
+	if err != nil {
+		slog.Error("processes query", "err", err)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
+		return
+	}
+	out := make([]processJSON, 0, len(procs))
+	for _, p := range procs {
+		out = append(out, processJSON{
+			Container: p.Container,
+			CgroupID:  p.CgroupID,
+			Pid:       p.Pid,
+			Ppid:      p.Ppid,
+			Uid:       p.Uid,
+			Comm:      p.Comm,
+			Threads:   p.Threads,
+			Syscalls:  p.Syscalls,
+			Calls:     p.Calls,
+			Errors:    p.Errors,
+			TotalNs:   p.TotalNs,
+			FirstSeen: formatTime(p.FirstSeen),
+			LastSeen:  formatTime(p.LastSeen),
+		})
+	}
+	writeJSON(w, http.StatusOK, processesResponse{Processes: out})
+}
+
+func (s *Server) serveUIDs(w http.ResponseWriter, r *http.Request) {
+	f, err := s.filter(r, false)
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	uids, err := s.reader.UIDs(r.Context(), store.UIDFilter{
+		Container: r.URL.Query().Get("container"),
+		Since:     f.since,
+		Until:     f.until,
+		Limit:     f.limit,
+	})
+	if err != nil {
+		slog.Error("uids query", "err", err)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
+		return
+	}
+	out := make([]uidJSON, 0, len(uids))
+	for _, u := range uids {
+		out = append(out, uidJSON{
+			Container: u.Container,
+			CgroupID:  u.CgroupID,
+			Uid:       u.Uid,
+			Processes: u.Processes,
+			Calls:     u.Calls,
+			Errors:    u.Errors,
+			FirstSeen: formatTime(u.FirstSeen),
+			LastSeen:  formatTime(u.LastSeen),
+		})
+	}
+	writeJSON(w, http.StatusOK, uidsResponse{UIDs: out})
 }
 
 func (s *Server) serveForks(w http.ResponseWriter, r *http.Request) {
@@ -369,6 +447,41 @@ type statJSON struct {
 	Calls       uint64  `json:"calls"`
 	Errors      uint64  `json:"errors"`
 	TotalNs     uint64  `json:"total_ns"`
+}
+
+type processesResponse struct {
+	Processes []processJSON `json:"processes"`
+}
+
+type processJSON struct {
+	Container string  `json:"container"`
+	CgroupID  uint64  `json:"cgroup_id"`
+	Pid       *uint32 `json:"pid"`
+	Ppid      *uint32 `json:"ppid"`
+	Uid       *uint32 `json:"uid"`
+	Comm      string  `json:"comm"`
+	Threads   uint64  `json:"threads"`
+	Syscalls  uint64  `json:"syscalls"`
+	Calls     uint64  `json:"calls"`
+	Errors    uint64  `json:"errors"`
+	TotalNs   uint64  `json:"total_ns"`
+	FirstSeen string  `json:"first_seen"`
+	LastSeen  string  `json:"last_seen"`
+}
+
+type uidsResponse struct {
+	UIDs []uidJSON `json:"uids"`
+}
+
+type uidJSON struct {
+	Container string `json:"container"`
+	CgroupID  uint64 `json:"cgroup_id"`
+	Uid       uint32 `json:"uid"`
+	Processes uint64 `json:"processes"`
+	Calls     uint64 `json:"calls"`
+	Errors    uint64 `json:"errors"`
+	FirstSeen string `json:"first_seen"`
+	LastSeen  string `json:"last_seen"`
 }
 
 type forksResponse struct {

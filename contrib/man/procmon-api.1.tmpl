@@ -92,8 +92,12 @@ and
 .PP
 .B GET /procmon/v1/syscall-stats
 returns aggregated syscall counts.
+.B GET /procmon/v1/processes
+returns rolled-up per-process summaries across threads and syscalls.
+.B GET /procmon/v1/uids
+returns distinct host user ids observed per container in a time range.
 .B GET /procmon/v1/forks
-returns parent-to-child process relationships from the
+returns parent-to-child process relationships matching the
 .B process_forks
 view.
 .B GET /procmon/v1/flushes
@@ -155,6 +159,25 @@ null
 .B ppid
 and
 .BR uid .
+.B processes
+accepts
+.BR container ,
+.BR pid ,
+.BR tid ,
+.BR ppid ,
+.BR uid ,
+.BR comm ,
+.BR since ,
+.BR until ,
+and
+.BR limit .
+.B uids
+accepts
+.BR container ,
+.BR since ,
+.BR until ,
+and
+.BR limit .
 .B forks
 accepts
 .BR container ,

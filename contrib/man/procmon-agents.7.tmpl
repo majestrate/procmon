@@ -121,6 +121,8 @@ and
 .B pid_comm
 are present, so a new metrics query can name those tables.
 .B syscall_stats ,
+.B processes ,
+.B uids ,
 .B forks ,
 and
 .B flushes
@@ -216,8 +218,12 @@ A legacy row can have a null
 .BR ppid ,
 or
 .BR uid .
+.B GET /v1/processes
+returns rolled-up per-process summaries.
+.B GET /v1/uids
+returns distinct host user ids per container in a time range.
 .B GET /v1/forks
-queries the
+returns parent-to-child process relationships matching the
 .B process_forks
 view.
 .B GET /v1/syscalls
@@ -244,6 +250,9 @@ The version is the variable in
 .B make build VERSION=\fIstring\fR
 replaces it for that build.
 Tag builds leave the variable alone.
+After committing each major unit of work, update the top entry in
+.B packaging/changelog.yaml.tmpl
+with a summary of the changes, preserving older released entries.
 The man page sources are
 .BR contrib/man/procmon.8.tmpl ,
 .BR contrib/man/procmon-api.1.tmpl ,

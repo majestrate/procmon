@@ -49,10 +49,14 @@ var readQueries = []string{
 	"flushes",
 	"forks",
 	"forks_by_container",
+	"processes",
+	"processes_by_container",
 	"syscall_stats",
 	"syscall_stats_by_container",
 	"syscall_stats_by_container_syscall",
 	"table_exists",
+	"uids",
+	"uids_by_container",
 }
 
 func openSQLite(path string, pragmas []string, extra url.Values) (*sql.DB, error) {

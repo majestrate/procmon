@@ -55,6 +55,59 @@ type SyscallStat struct {
 	TotalNs     uint64
 }
 
+// ProcessFilter selects rolled-up process rows. Zero times are unbounded.
+// A nil Pid, Tid, Ppid, or Uid does not filter. Limit must be positive.
+type ProcessFilter struct {
+	Container string
+	Pid       *uint32
+	Tid       *uint32
+	Ppid      *uint32
+	Uid       *uint32
+	Comm      string
+	Since     time.Time
+	Until     time.Time
+	Limit     int
+}
+
+// Process is one rolled-up process summary across flush windows and threads.
+// Pid, Ppid, and Uid are nil for rows migrated from older schemas.
+type Process struct {
+	Container string
+	CgroupID  uint64
+	Pid       *uint32
+	Ppid      *uint32
+	Uid       *uint32
+	Comm      string
+	Threads   uint64
+	Syscalls  uint64
+	Calls     uint64
+	Errors    uint64
+	TotalNs   uint64
+	FirstSeen time.Time
+	LastSeen  time.Time
+}
+
+// UIDFilter selects distinct user ids observed in [Since, Until).
+// Zero times are unbounded. Limit must be positive.
+type UIDFilter struct {
+	Container string
+	Since     time.Time
+	Until     time.Time
+	Limit     int
+}
+
+// ContainerUID is one distinct host user id observed inside a container.
+type ContainerUID struct {
+	Container string
+	CgroupID  uint64
+	Uid       uint32
+	Processes uint64
+	Calls     uint64
+	Errors    uint64
+	FirstSeen time.Time
+	LastSeen  time.Time
+}
+
 // ForkFilter selects process_forks view rows. Zero times are unbounded.
 // A nil ParentPid, ChildPid, or Uid does not filter. Limit must be positive.
 type ForkFilter struct {
@@ -191,6 +244,108 @@ func (r *Reader) SyscallStats(ctx context.Context, f StatsFilter) ([]SyscallStat
 		s.Errors = uint64(errors)
 		s.TotalNs = uint64(total)
 		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// Processes returns rolled-up per-process summaries for windows with
+// window_end in [Since, Until).
+func (r *Reader) Processes(ctx context.Context, f ProcessFilter) ([]Process, error) {
+	if f.Limit < 1 {
+		return nil, fmt.Errorf("limit must be positive")
+	}
+	lo, hi, ok := windowBounds(f.Since, f.Until)
+	if !ok {
+		return []Process{}, nil
+	}
+	queryName, args := processQuery(f, lo, hi)
+	stmt, err := r.stmts.Get(queryName)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := stmt.QueryContext(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Process{}
+	for rows.Next() {
+		var p Process
+		var cgroup, threads, syscalls, calls, errors, total, firstSeen, lastSeen int64
+		var pid, ppid, uid sql.NullInt64
+		if err := rows.Scan(
+			&p.Container, &cgroup, &pid, &ppid, &uid, &p.Comm,
+			&threads, &syscalls, &calls, &errors, &total, &firstSeen, &lastSeen,
+		); err != nil {
+			return nil, err
+		}
+		p.CgroupID = uint64(cgroup)
+		p.Pid, err = u32Ptr(pid, "pid")
+		if err != nil {
+			return nil, err
+		}
+		p.Ppid, err = u32Ptr(ppid, "ppid")
+		if err != nil {
+			return nil, err
+		}
+		p.Uid, err = u32Ptr(uid, "uid")
+		if err != nil {
+			return nil, err
+		}
+		p.Threads = uint64(threads)
+		p.Syscalls = uint64(syscalls)
+		p.Calls = uint64(calls)
+		p.Errors = uint64(errors)
+		p.TotalNs = uint64(total)
+		p.FirstSeen = time.Unix(0, firstSeen).UTC()
+		p.LastSeen = time.Unix(0, lastSeen).UTC()
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// UIDs returns distinct host user ids observed in windows with window_end in [Since, Until).
+func (r *Reader) UIDs(ctx context.Context, f UIDFilter) ([]ContainerUID, error) {
+	if f.Limit < 1 {
+		return nil, fmt.Errorf("limit must be positive")
+	}
+	lo, hi, ok := windowBounds(f.Since, f.Until)
+	if !ok {
+		return []ContainerUID{}, nil
+	}
+	queryName := "uids"
+	args := []any{lo, hi, f.Limit}
+	if f.Container != "" {
+		queryName = "uids_by_container"
+		args = []any{f.Container, lo, hi, f.Limit}
+	}
+	stmt, err := r.stmts.Get(queryName)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := stmt.QueryContext(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ContainerUID{}
+	for rows.Next() {
+		var u ContainerUID
+		var cgroup, uid, procs, calls, errors, firstSeen, lastSeen int64
+		if err := rows.Scan(&u.Container, &cgroup, &uid, &procs, &calls, &errors, &firstSeen, &lastSeen); err != nil {
+			return nil, err
+		}
+		if uid < 0 || uid > math.MaxUint32 {
+			return nil, fmt.Errorf("uid %d out of range", uid)
+		}
+		u.CgroupID = uint64(cgroup)
+		u.Uid = uint32(uid)
+		u.Processes = uint64(procs)
+		u.Calls = uint64(calls)
+		u.Errors = uint64(errors)
+		u.FirstSeen = time.Unix(0, firstSeen).UTC()
+		u.LastSeen = time.Unix(0, lastSeen).UTC()
+		out = append(out, u)
 	}
 	return out, rows.Err()
 }
@@ -375,6 +530,50 @@ func statsQuery(f StatsFilter, lo, hi int64) (string, []any) {
 		uidOn, uid,
 		commOn, comm,
 		nameOn, name,
+		lo, hi,
+		f.Limit,
+	}
+}
+
+func processQuery(f ProcessFilter, lo, hi int64) (string, []any) {
+	pidOn, pid := 0, int64(0)
+	if f.Pid != nil {
+		pidOn, pid = 1, int64(*f.Pid)
+	}
+	tidOn, tid := 0, int64(0)
+	if f.Tid != nil {
+		tidOn, tid = 1, int64(*f.Tid)
+	}
+	ppidOn, ppid := 0, int64(0)
+	if f.Ppid != nil {
+		ppidOn, ppid = 1, int64(*f.Ppid)
+	}
+	uidOn, uid := 0, int64(0)
+	if f.Uid != nil {
+		uidOn, uid = 1, int64(*f.Uid)
+	}
+	commOn, comm := 0, ""
+	if f.Comm != "" {
+		commOn, comm = 1, f.Comm
+	}
+	if f.Container != "" {
+		return "processes_by_container", []any{
+			f.Container,
+			pidOn, pid,
+			tidOn, tid,
+			ppidOn, ppid,
+			uidOn, uid,
+			commOn, comm,
+			lo, hi,
+			f.Limit,
+		}
+	}
+	return "processes", []any{
+		pidOn, pid,
+		tidOn, tid,
+		ppidOn, ppid,
+		uidOn, uid,
+		commOn, comm,
 		lo, hi,
 		f.Limit,
 	}

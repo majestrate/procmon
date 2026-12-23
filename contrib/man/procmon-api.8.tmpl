@@ -171,8 +171,16 @@ Unauthenticated.
 Aggregated syscall counts.
 Requires the bearer token.
 .TP
+.B GET /procmon/v1/processes
+Rolled-up per-process summaries across threads and syscalls.
+Requires the bearer token.
+.TP
+.B GET /procmon/v1/uids
+Distinct host user ids observed per container in a time range.
+Requires the bearer token.
+.TP
 .B GET /procmon/v1/forks
-Parent-to-child process relationships from the
+Parent-to-child process relationships matching the
 .B process_forks
 view.
 Requires the bearer token.
@@ -241,6 +249,25 @@ null
 .B ppid
 and
 .BR uid .
+.B processes
+accepts
+.BR container ,
+.BR pid ,
+.BR tid ,
+.BR ppid ,
+.BR uid ,
+.BR comm ,
+.BR since ,
+.BR until ,
+and
+.BR limit .
+.B uids
+accepts
+.BR container ,
+.BR since ,
+.BR until ,
+and
+.BR limit .
 .B forks
 accepts
 .BR container ,

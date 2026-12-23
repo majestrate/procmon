@@ -26,6 +26,23 @@ func (s *Server) openAPIDoc() map[string]any {
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
 		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
 	}
+	processParams := []any{
+		param("container", "query", "LXC payload name", false),
+		param("pid", "query", "process id (thread group id)", false),
+		param("tid", "query", "thread id", false),
+		param("ppid", "query", "parent process id (parent thread group id)", false),
+		param("uid", "query", "host user id", false),
+		param("comm", "query", "process name, at most 16 bytes", false),
+		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
+		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
+		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
+	}
+	uidParams := []any{
+		param("container", "query", "LXC payload name", false),
+		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
+		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
+		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
+	}
 	forkParams := []any{
 		param("container", "query", "LXC payload name", false),
 		param("parent_pid", "query", "parent process id (parent thread group id)", false),
@@ -64,6 +81,38 @@ func (s *Server) openAPIDoc() map[string]any {
 							},
 						},
 						"required": []string{"syscall_stats"},
+					},
+				},
+			}),
+		},
+		s.oauth.Path("/v1/processes"): map[string]any{
+			"get": operation("listProcesses", "Rolled-up process summaries across threads and syscalls", processParams, bearer, map[string]any{
+				"application/json": map[string]any{
+					"schema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"processes": map[string]any{
+								"type":  "array",
+								"items": map[string]any{"$ref": "#/components/schemas/Process"},
+							},
+						},
+						"required": []string{"processes"},
+					},
+				},
+			}),
+		},
+		s.oauth.Path("/v1/uids"): map[string]any{
+			"get": operation("listUIDs", "Distinct host user ids observed per container in a time range", uidParams, bearer, map[string]any{
+				"application/json": map[string]any{
+					"schema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"uids": map[string]any{
+								"type":  "array",
+								"items": map[string]any{"$ref": "#/components/schemas/ContainerUID"},
+							},
+						},
+						"required": []string{"uids"},
 					},
 				},
 			}),
@@ -165,6 +214,37 @@ func (s *Server) openAPIDoc() map[string]any {
 						"calls":        map[string]any{"type": "integer"},
 						"errors":       map[string]any{"type": "integer"},
 						"total_ns":     map[string]any{"type": "integer", "description": "sum of time spent in the call, nanoseconds"},
+					},
+				},
+				"Process": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"container":  map[string]any{"type": "string"},
+						"cgroup_id":  map[string]any{"type": "integer"},
+						"pid":        map[string]any{"type": "integer", "nullable": true, "description": "thread group id; null when the sample predates pid collection"},
+						"ppid":       map[string]any{"type": "integer", "nullable": true, "description": "parent thread group id; null when the sample predates ppid collection"},
+						"uid":        map[string]any{"type": "integer", "nullable": true, "description": "host user id; null when the sample predates uid collection"},
+						"comm":       map[string]any{"type": "string", "description": "process name"},
+						"threads":    map[string]any{"type": "integer", "description": "distinct thread ids observed"},
+						"syscalls":   map[string]any{"type": "integer", "description": "distinct syscall numbers observed"},
+						"calls":      map[string]any{"type": "integer"},
+						"errors":     map[string]any{"type": "integer"},
+						"total_ns":   map[string]any{"type": "integer", "description": "sum of time spent in calls, nanoseconds"},
+						"first_seen": map[string]any{"type": "string", "format": "date-time"},
+						"last_seen":  map[string]any{"type": "string", "format": "date-time"},
+					},
+				},
+				"ContainerUID": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"container":  map[string]any{"type": "string"},
+						"cgroup_id":  map[string]any{"type": "integer"},
+						"uid":        map[string]any{"type": "integer", "description": "host user id"},
+						"processes":  map[string]any{"type": "integer", "description": "distinct process ids observed for this uid"},
+						"calls":      map[string]any{"type": "integer"},
+						"errors":     map[string]any{"type": "integer"},
+						"first_seen": map[string]any{"type": "string", "format": "date-time"},
+						"last_seen":  map[string]any{"type": "string", "format": "date-time"},
 					},
 				},
 				"ProcessFork": map[string]any{

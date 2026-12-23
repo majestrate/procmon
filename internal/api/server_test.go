@@ -128,6 +128,32 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 			t.Fatalf("openapi ProcessFork has no %s", field)
 		}
 	}
+	procsOp := paths["/stats/v1/processes"].(map[string]any)["get"].(map[string]any)
+	if procsOp["operationId"] != "listProcesses" {
+		t.Fatalf("processes operation = %#v", procsOp)
+	}
+	if sec, _ := procsOp["security"].([]any); len(sec) != 1 {
+		t.Fatalf("processes security = %#v", procsOp["security"])
+	}
+	procProps := comps["schemas"].(map[string]any)["Process"].(map[string]any)["properties"].(map[string]any)
+	for _, field := range []string{"container", "pid", "ppid", "uid", "comm", "threads", "syscalls", "calls", "errors", "total_ns", "first_seen", "last_seen"} {
+		if _, ok := procProps[field]; !ok {
+			t.Fatalf("openapi Process has no %s", field)
+		}
+	}
+	uidsOp := paths["/stats/v1/uids"].(map[string]any)["get"].(map[string]any)
+	if uidsOp["operationId"] != "listUIDs" {
+		t.Fatalf("uids operation = %#v", uidsOp)
+	}
+	if sec, _ := uidsOp["security"].([]any); len(sec) != 1 {
+		t.Fatalf("uids security = %#v", uidsOp["security"])
+	}
+	uidProps := comps["schemas"].(map[string]any)["ContainerUID"].(map[string]any)["properties"].(map[string]any)
+	for _, field := range []string{"container", "cgroup_id", "uid", "processes", "calls", "errors", "first_seen", "last_seen"} {
+		if _, ok := uidProps[field]; !ok {
+			t.Fatalf("openapi ContainerUID has no %s", field)
+		}
+	}
 	syscallOp := paths["/stats/v1/syscalls"].(map[string]any)["get"].(map[string]any)
 	if syscallOp["operationId"] != "listSyscalls" {
 		t.Fatalf("syscalls operation = %#v", syscallOp)
@@ -270,6 +296,11 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 		"/stats/v1/syscall-stats?pid=-1",
 		"/stats/v1/syscall-stats?ppid=-1",
 		"/stats/v1/syscall-stats?uid=-1",
+		"/stats/v1/processes?pid=-1",
+		"/stats/v1/processes?tid=-1",
+		"/stats/v1/processes?ppid=-1",
+		"/stats/v1/processes?uid=-1",
+		"/stats/v1/uids?since=bad",
 		"/stats/v1/forks?parent_pid=-1",
 		"/stats/v1/forks?child_pid=-1",
 		"/stats/v1/forks?uid=-1",
@@ -317,6 +348,70 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 		forksBody.Forks[0].ChildPid != 4242 || forksBody.Forks[0].ChildUid == nil || *forksBody.Forks[0].ChildUid != 33 ||
 		forksBody.Forks[0].ChildComm != "nginx" {
 		t.Fatalf("forks = %+v", forksBody.Forks)
+	}
+
+	noProcs := httptest.NewRecorder()
+	h.ServeHTTP(noProcs, httptest.NewRequest(http.MethodGet, "/stats/v1/processes", nil))
+	if noProcs.Code != http.StatusUnauthorized {
+		t.Fatalf("processes missing token status = %d", noProcs.Code)
+	}
+	procsReq := httptest.NewRequest(http.MethodGet, "/stats/v1/processes?container=web&ppid=111&uid=33&since=1h", nil)
+	procsReq.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	procsRec := httptest.NewRecorder()
+	h.ServeHTTP(procsRec, procsReq)
+	if procsRec.Code != http.StatusOK {
+		t.Fatalf("processes status = %d body %s", procsRec.Code, procsRec.Body.Bytes())
+	}
+	var procsBody struct {
+		Processes []struct {
+			Container string  `json:"container"`
+			Pid       *uint32 `json:"pid"`
+			Ppid      *uint32 `json:"ppid"`
+			Uid       *uint32 `json:"uid"`
+			Comm      string  `json:"comm"`
+			Threads   uint64  `json:"threads"`
+			Syscalls  uint64  `json:"syscalls"`
+			Calls     uint64  `json:"calls"`
+			Errors    uint64  `json:"errors"`
+			TotalNs   uint64  `json:"total_ns"`
+		} `json:"processes"`
+	}
+	if err := json.Unmarshal(procsRec.Body.Bytes(), &procsBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(procsBody.Processes) != 1 || procsBody.Processes[0].Pid == nil || *procsBody.Processes[0].Pid != 4242 ||
+		procsBody.Processes[0].Ppid == nil || *procsBody.Processes[0].Ppid != 111 ||
+		procsBody.Processes[0].Uid == nil || *procsBody.Processes[0].Uid != 33 ||
+		procsBody.Processes[0].Threads != 1 || procsBody.Processes[0].Syscalls != 1 || procsBody.Processes[0].Calls != 4 {
+		t.Fatalf("processes = %+v", procsBody.Processes)
+	}
+
+	noUIDs := httptest.NewRecorder()
+	h.ServeHTTP(noUIDs, httptest.NewRequest(http.MethodGet, "/stats/v1/uids", nil))
+	if noUIDs.Code != http.StatusUnauthorized {
+		t.Fatalf("uids missing token status = %d", noUIDs.Code)
+	}
+	uidsReq := httptest.NewRequest(http.MethodGet, "/stats/v1/uids?container=web&since=1h", nil)
+	uidsReq.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	uidsRec := httptest.NewRecorder()
+	h.ServeHTTP(uidsRec, uidsReq)
+	if uidsRec.Code != http.StatusOK {
+		t.Fatalf("uids status = %d body %s", uidsRec.Code, uidsRec.Body.Bytes())
+	}
+	var uidsBody struct {
+		UIDs []struct {
+			Container string `json:"container"`
+			Uid       uint32 `json:"uid"`
+			Processes uint64 `json:"processes"`
+			Calls     uint64 `json:"calls"`
+		} `json:"uids"`
+	}
+	if err := json.Unmarshal(uidsRec.Body.Bytes(), &uidsBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(uidsBody.UIDs) != 1 || uidsBody.UIDs[0].Container != "web" || uidsBody.UIDs[0].Uid != 33 ||
+		uidsBody.UIDs[0].Processes != 1 || uidsBody.UIDs[0].Calls != 4 {
+		t.Fatalf("uids = %+v", uidsBody.UIDs)
 	}
 
 	noTable := httptest.NewRecorder()

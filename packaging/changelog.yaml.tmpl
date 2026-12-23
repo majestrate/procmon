@@ -2,15 +2,91 @@
 # version and Debian revision. Older entries keep the version they
 # were released as.
 - semver: "{{.DebianVersion}}"
-  date: "2026-11-28T19:18:01Z"
+  date: "2026-12-23T16:53:00Z"
   packager: "Jeff Becker <jeff@lokinet.io>"
   deb:
     urgency: medium
     distributions:
       - trixie
   changes:
+    - note: "Track process uid and parent PID (ppid) in eBPF, pid_comm, and GET /v1/syscall-stats."
+    - note: "Add process_forks SQL view and authenticated GET /v1/forks, GET /v1/processes, and GET /v1/uids endpoints."
+    - note: "Optimize SQLite indexes, fork and container-scoped queries, and write path."
+    - note: "Validate eBPF support and tracepoint attach on daemon startup and fail fast if unavailable."
+- semver: "0.4.2-1"
+  date: "2026-12-07T23:53:37Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Cache authenticated OAuth client credentials in memory and stop the cache purge timer on shutdown signal."
+    - note: "Use direct window_end index bounds in syscall_stats and flushes queries."
+    - note: "Stamp Debian archive members with current build time and flush/sync gzipped man pages in cmd/build."
+- semver: "0.4.1-1"
+  date: "2026-11-29T20:24:34Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Bound OAuth Argon2i hashing concurrency across provider reloads."
+    - note: "Allow procmon-api.service to write its /run/procmon runtime directory."
+    - note: "Harden cgroup walk error handling when cgroup directories disappear concurrently."
+    - note: "Fix GitHub Actions dev and release package workflows."
+- semver: "0.4.0-1"
+  date: "2026-11-29T15:58:57Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Track process id (pid) and thread id (tid) in pid_comm with goose SQL migrations and embedded prepared SQL queries."
+    - note: "Add aarch64 (arm64) eBPF, syscall table, systemd, CI, and packaging support plus GET /v1/arch."
+    - note: "Add man pages for procmon(8), procmon(5), procmon-api(1), procmon-api(8), and procmon-agents(7)."
+- semver: "0.3.1-1"
+  date: "2026-11-28T22:26:02Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Make build version configurable via -ldflags/VERSION, fix eBPF generation, and add GitHub Actions CI workflows for tests, dev builds, and release Debian packages."
+- semver: "0.3.0-1"
+  date: "2026-11-28T21:47:03Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Add periodic (vacuum_interval) and startup (vacuum_on_start) SQLite VACUUM support."
+    - note: "Add SECURITY.md security policy documentation."
+- semver: "0.2.0-1"
+  date: "2026-11-28T20:10:34Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Add SIGHUP configuration reload and graceful shutdown signal handling for procmon and procmon-api."
+    - note: "Update Go module dependencies (cilium/ebpf, golang.org/x/crypto, golang.org/x/net, go-jose/v4, go-git/v5, go-billy/v5, klauspost/compress, cloudflare/circl)."
+- semver: "0.1.1-1"
+  date: "2026-11-28T19:49:00Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Add procmon-api HTTP/unix-socket REST API with OAuth2 client_credentials authentication, OpenAPI spec, TOML configuration, and procmon.target."
     - note: "Grant CAP_SYS_ADMIN so tracepoint attach works on Debian kernels."
-    - note: "Add authenticated GET /v1/syscalls for the x86-64 syscall table."
+    - note: "Add authenticated GET /v1/syscalls for the x86-64 syscall table and Go-based cmd/build Debian packaging."
 - semver: "0.1.0-1"
   date: "2026-11-28T17:11:17Z"
   packager: "Jeff Becker <jeff@lokinet.io>"
