@@ -158,6 +158,8 @@ static __always_inline __u32 current_epoch(void)
 static __always_inline __u64 resolve_container(void)
 {
 	__u32 ep = current_epoch();
+	if (ep == 0)
+		return 0;
 	__u64 leaf = bpf_get_current_cgroup_id();
 	__u64 pid_tgid = bpf_get_current_pid_tgid();
 	struct task_cache_val *cached;

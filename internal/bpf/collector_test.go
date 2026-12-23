@@ -56,3 +56,13 @@ func TestObjectParses(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRejectsUnloadedCollector(t *testing.T) {
+	var nilColl *Collector
+	if err := nilColl.Validate(); err == nil {
+		t.Fatal("nil Collector.Validate() succeeded")
+	}
+	if err := (&Collector{}).Validate(); err == nil {
+		t.Fatal("unloaded Collector.Validate() succeeded")
+	}
+}

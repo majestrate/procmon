@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 	"golang.org/x/sys/unix"
 )
@@ -55,6 +56,9 @@ type Collector struct {
 func Load() (*Collector, error) {
 	raiseMemlock()
 
+	if _, err := btf.LoadKernelSpec(); err != nil {
+		return nil, fmt.Errorf("kernel BTF unavailable: %w", err)
+	}
 	ncpu, err := ebpf.PossibleCPU()
 	if err != nil {
 		return nil, fmt.Errorf("possible cpus: %w", err)
@@ -111,6 +115,23 @@ func (c *Collector) SetEpoch(epoch uint32) error {
 	if err := c.objs.Epoch.Put(uint32(0), vals); err != nil {
 		return fmt.Errorf("set epoch: %w", err)
 	}
+	return nil
+}
+
+// Validate verifies that all required tracepoints can be attached on this
+// kernel, then detaches them so the caller can install watched cgroups
+// before starting collection.
+func (c *Collector) Validate() error {
+	if c == nil || c.objs == nil {
+		return errors.New("collector is not loaded")
+	}
+	if len(c.links) != 0 {
+		return nil
+	}
+	if err := c.Attach(); err != nil {
+		return err
+	}
+	c.Detach()
 	return nil
 }
 

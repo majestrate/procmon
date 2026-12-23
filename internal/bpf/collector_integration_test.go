@@ -116,6 +116,15 @@ func TestLXCPayloadSyscallCounted(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = coll.Close() })
 
+	if err := coll.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if d, err := coll.CounterDelta(); err != nil {
+		t.Fatalf("CounterDelta after Validate: %v", err)
+	} else if d.Tracked != 0 || d.Walks != 0 || d.Dropped != 0 {
+		t.Fatalf("counters after Validate = %+v, want all zero", d)
+	}
+
 	if err := coll.Watch(stat.Ino); err != nil {
 		t.Fatal(err)
 	}

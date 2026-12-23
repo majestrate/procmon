@@ -21,6 +21,8 @@ import (
 	"github.com/majestrate/procmon/internal/store"
 )
 
+var loadCollector = bpf.Load
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		slog.Error("procmon stopped", "err", err)
@@ -56,6 +58,20 @@ func run(args []string) error {
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 
+	coll, err := loadCollector()
+	if err != nil {
+		return fmt.Errorf("ebpf startup check failed: %w", err)
+	}
+	defer coll.Close()
+	if err := coll.Validate(); err != nil {
+		return fmt.Errorf("ebpf startup check failed: %w", err)
+	}
+
+	root, err := lxc.ResolveRoot(cfg.CgroupRoot)
+	if err != nil {
+		return err
+	}
+
 	db, err := store.Open(cfg.DB, cfg.Retain)
 	if err != nil {
 		return err
@@ -67,17 +83,6 @@ func run(args []string) error {
 			return err
 		}
 	}
-
-	root, err := lxc.ResolveRoot(cfg.CgroupRoot)
-	if err != nil {
-		return err
-	}
-
-	coll, err := bpf.Load()
-	if err != nil {
-		return err
-	}
-	defer coll.Close()
 
 	slog.Info("procmon starting",
 		"db", cfg.DB,
