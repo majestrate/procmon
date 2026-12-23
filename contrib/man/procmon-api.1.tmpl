@@ -92,6 +92,10 @@ and
 .PP
 .B GET /procmon/v1/syscall-stats
 returns aggregated syscall counts.
+.B GET /procmon/v1/forks
+returns parent-to-child process relationships from the
+.B process_forks
+view.
 .B GET /procmon/v1/flushes
 returns collector flush windows.
 .B GET /procmon/v1/syscalls
@@ -129,17 +133,39 @@ also accepts
 .BR container ,
 .BR pid ,
 .BR tid ,
+.BR ppid ,
+.BR uid ,
 .BR comm ,
 and
 .BR syscall .
 .B pid
-is the thread-group id and
+is the thread-group id,
 .B tid
-is the thread id.
+is the thread id,
+.B ppid
+is the parent thread-group id, and
+.B uid
+is the host user id.
 A row recorded before process ids were collected has a null
 .BR pid .
 A row recorded before thread ids were collected has a null
 .BR tid .
+A row recorded before parent process ids and user ids were collected has
+null
+.B ppid
+and
+.BR uid .
+.B forks
+accepts
+.BR container ,
+.BR parent_pid ,
+.BR child_pid ,
+.BR uid ,
+.BR comm ,
+.BR since ,
+.BR until ,
+and
+.BR limit .
 The same paths are available on the unix socket.
 Metadata still names
 .BR base_url ,

@@ -18,10 +18,22 @@ func (s *Server) openAPIDoc() map[string]any {
 		param("container", "query", "LXC payload name", false),
 		param("pid", "query", "process id (thread group id)", false),
 		param("tid", "query", "thread id", false),
+		param("ppid", "query", "parent process id (parent thread group id)", false),
+		param("uid", "query", "host user id", false),
 		param("comm", "query", "thread name observed for that id, at most 16 bytes", false),
 		param("syscall", "query", "syscall name, such as read", false),
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
+		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
+	}
+	forkParams := []any{
+		param("container", "query", "LXC payload name", false),
+		param("parent_pid", "query", "parent process id (parent thread group id)", false),
+		param("child_pid", "query", "child process id (child thread group id)", false),
+		param("uid", "query", "child host user id", false),
+		param("comm", "query", "child process name, at most 16 bytes", false),
+		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on last_seen.", false),
+		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on last_seen.", false),
 		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
 	}
 	flushParams := []any{
@@ -52,6 +64,22 @@ func (s *Server) openAPIDoc() map[string]any {
 							},
 						},
 						"required": []string{"syscall_stats"},
+					},
+				},
+			}),
+		},
+		s.oauth.Path("/v1/forks"): map[string]any{
+			"get": operation("listForks", "Parent-to-child process relationships from the process_forks view", forkParams, bearer, map[string]any{
+				"application/json": map[string]any{
+					"schema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"forks": map[string]any{
+								"type":  "array",
+								"items": map[string]any{"$ref": "#/components/schemas/ProcessFork"},
+							},
+						},
+						"required": []string{"forks"},
 					},
 				},
 			}),
@@ -129,12 +157,29 @@ func (s *Server) openAPIDoc() map[string]any {
 						"cgroup_id":    map[string]any{"type": "integer"},
 						"pid":          map[string]any{"type": "integer", "nullable": true, "description": "thread group id; null when the sample predates pid collection"},
 						"tid":          map[string]any{"type": "integer", "nullable": true, "description": "thread id; null when the sample predates thread ids"},
+						"ppid":         map[string]any{"type": "integer", "nullable": true, "description": "parent thread group id; null when the sample predates ppid collection"},
+						"uid":          map[string]any{"type": "integer", "nullable": true, "description": "host user id; null when the sample predates uid collection"},
 						"comm":         map[string]any{"type": "string", "description": "name observed for that thread"},
 						"syscall_nr":   map[string]any{"type": "integer"},
 						"syscall_name": map[string]any{"type": "string"},
 						"calls":        map[string]any{"type": "integer"},
 						"errors":       map[string]any{"type": "integer"},
 						"total_ns":     map[string]any{"type": "integer", "description": "sum of time spent in the call, nanoseconds"},
+					},
+				},
+				"ProcessFork": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"container":   map[string]any{"type": "string"},
+						"cgroup_id":   map[string]any{"type": "integer"},
+						"parent_pid":  map[string]any{"type": "integer", "description": "parent thread group id"},
+						"parent_uid":  map[string]any{"type": "integer", "nullable": true, "description": "parent host user id; null when parent was not observed inside a watched container"},
+						"parent_comm": map[string]any{"type": "string", "nullable": true, "description": "parent process name; null when parent was not observed inside a watched container"},
+						"child_pid":   map[string]any{"type": "integer", "description": "child thread group id"},
+						"child_uid":   map[string]any{"type": "integer", "nullable": true, "description": "child host user id"},
+						"child_comm":  map[string]any{"type": "string", "description": "child process name"},
+						"first_seen":  map[string]any{"type": "string", "format": "date-time"},
+						"last_seen":   map[string]any{"type": "string", "format": "date-time"},
 					},
 				},
 				"Syscall": map[string]any{

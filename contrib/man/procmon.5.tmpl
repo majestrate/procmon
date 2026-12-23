@@ -21,18 +21,20 @@ counts returns in [\-4095, \-1], and
 is the sum of time spent in the call.
 .SH TABLES
 .EX
-pid_comm(id, pid, tid, comm)
+pid_comm(id, pid, tid, ppid, uid, comm)
 syscall_stats(window_start, window_end, container, cgroup_id, pid_comm_id,
               syscall_nr, syscall_name, calls, errors, total_ns)
 collector_flushes(window_start, window_end, container_count, row_count,
                   calls, errors, dropped, walks)
+process_forks(container, cgroup_id, parent_pid, parent_uid, parent_comm,
+              child_pid, child_uid, child_comm, first_seen, last_seen)  -- view
 .EE
 .PP
 .B pid_comm
-is the intersection of process id, thread id, and the name captured for
-that thread.
-One thread can have more than one name, and one name is shared by many
-threads.
+is the intersection of process id, thread id, parent process id, user id,
+and the name captured for that thread.
+One thread can have more than one name or user id, and one name is shared
+by many threads.
 .B syscall_stats
 references
 .BR pid_comm .
@@ -42,6 +44,17 @@ is a sample migrated from a database that did not record process ids.
 A null
 .B tid
 is a sample migrated from a database that did not record thread ids.
+Null
+.B ppid
+and
+.B uid
+are samples migrated from a database that did not record parent process
+ids or user ids.
+.B process_forks
+is a view of parent-to-child process relationships derived from
+.B pid_comm
+and
+.BR syscall_stats .
 .PP
 .B dropped
 counts aggregates that did not fit in the kernel map.
@@ -51,11 +64,11 @@ counts cgroup-ancestor walks after a cache miss.
 Totals for the last hour:
 .EX
 sqlite3 /var/lib/procmon/metrics.db \\
-  "SELECT s.container, p.pid, p.tid, p.comm, s.syscall_name, SUM(s.calls) AS calls
+  "SELECT s.container, p.pid, p.tid, p.ppid, p.uid, p.comm, s.syscall_name, SUM(s.calls) AS calls
    FROM syscall_stats AS s
    JOIN pid_comm AS p ON p.id = s.pid_comm_id
    WHERE s.window_end > (strftime('%s','now') \- 3600) * 1000000000
-   GROUP BY s.container, p.pid, p.tid, p.comm, s.syscall_name
+   GROUP BY s.container, p.pid, p.tid, p.ppid, p.uid, p.comm, s.syscall_name
    ORDER BY calls DESC;"
 .EE
 .SH FILES

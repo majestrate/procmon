@@ -47,6 +47,7 @@ var writeQueries = []string{
 // Every other statement is prepared after that check.
 var readQueries = []string{
 	"flushes",
+	"forks",
 	"syscall_stats",
 	"table_exists",
 }

@@ -19,14 +19,17 @@ import (
 )
 
 // Sample is one aggregate row for a flush window.
-// Pid is the thread group id, Tid is the thread id, and Comm is the name
-// captured for that thread. All three are stored in pid_comm; syscall_stats
-// holds that row's id. Window bounds are unix nanoseconds.
+// Pid is the thread group id, Tid is the thread id, Ppid is the parent thread
+// group id, Uid is the host user id, and Comm is the name captured for that
+// thread. All five are stored in pid_comm; syscall_stats holds that row's id.
+// Window bounds are unix nanoseconds.
 type Sample struct {
 	Container   string
 	CgroupID    uint64
 	Pid         uint32
 	Tid         uint32
+	Ppid        uint32
+	Uid         uint32
 	Comm        string
 	SyscallNr   uint32
 	SyscallName string
@@ -91,6 +94,12 @@ func (s *Store) Write(windowStart, windowEnd time.Time, samples []Sample, meta F
 		if c := cmp.Compare(a.Tid, b.Tid); c != 0 {
 			return c
 		}
+		if c := cmp.Compare(a.Ppid, b.Ppid); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Uid, b.Uid); c != 0 {
+			return c
+		}
 		if c := strings.Compare(a.Comm, b.Comm); c != 0 {
 			return c
 		}
@@ -135,7 +144,7 @@ func (s *Store) Write(windowStart, windowEnd time.Time, samples []Sample, meta F
 	end := windowEnd.UnixNano()
 	names := make(map[pidCommKey]int64, len(samples))
 	for _, sm := range samples {
-		nameID, err := pidCommID(insertNameStmt, selectNameStmt, names, sm.Pid, sm.Tid, sm.Comm)
+		nameID, err := pidCommID(insertNameStmt, selectNameStmt, names, sm.Pid, sm.Tid, sm.Ppid, sm.Uid, sm.Comm)
 		if err != nil {
 			return err
 		}
@@ -187,23 +196,25 @@ func (s *Store) execRetention(tx *sql.Tx, cutoff int64) error {
 type pidCommKey struct {
 	pid  uint32
 	tid  uint32
+	ppid uint32
+	uid  uint32
 	comm string
 }
 
-// pidCommID returns the intersection row for this process id, thread id, and
-// name, inserting it when the triple has not been seen before.
-func pidCommID(insert, lookup *sql.Stmt, seen map[pidCommKey]int64, pid, tid uint32, comm string) (int64, error) {
-	key := pidCommKey{pid: pid, tid: tid, comm: comm}
+// pidCommID returns the intersection row for this process id, thread id,
+// parent process id, user id, and name, inserting it when unseen.
+func pidCommID(insert, lookup *sql.Stmt, seen map[pidCommKey]int64, pid, tid, ppid, uid uint32, comm string) (int64, error) {
+	key := pidCommKey{pid: pid, tid: tid, ppid: ppid, uid: uid, comm: comm}
 	if id, ok := seen[key]; ok {
 		return id, nil
 	}
 	var id int64
-	err := insert.QueryRow(int64(pid), int64(tid), comm).Scan(&id)
+	err := insert.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		err = lookup.QueryRow(int64(pid), int64(tid), comm).Scan(&id)
+		err = lookup.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm).Scan(&id)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("pid %d tid %d comm %q: %w", pid, tid, comm, err)
+		return 0, fmt.Errorf("pid %d tid %d ppid %d uid %d comm %q: %w", pid, tid, ppid, uid, comm, err)
 	}
 	seen[key] = id
 	return id, nil

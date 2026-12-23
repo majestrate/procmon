@@ -18,9 +18,11 @@ Packages are built for x86-64 and for aarch64.
 Go and Debian call the aarch64 machine arm64.
 .PP
 Aggregates stay in a per-CPU kernel map keyed by container cgroup, process
-id, thread id, process name, and syscall number.
+id, thread id, parent process id, user id, process name, and syscall number.
 The process id is the thread group id.
 The thread id is the task's own id.
+The parent process id is the parent's thread group id.
+The user id is the host user id.
 The process name is the comm captured when the call starts.
 Each flush moves that map into SQLite and starts a new window.
 .B calls

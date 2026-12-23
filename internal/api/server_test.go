@@ -27,12 +27,12 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	}
 	oldEnd := frozen.Add(-48 * time.Hour)
 	if err := w.Write(oldEnd.Add(-time.Minute), oldEnd, []store.Sample{{
-		Container: "web", CgroupID: 7, Pid: 111, Tid: 8, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 9,
+		Container: "web", CgroupID: 7, Pid: 111, Tid: 8, Ppid: 1, Uid: 0, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 9,
 	}}, store.FlushMeta{ContainerCount: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Write(frozen.Add(-time.Minute), frozen, []store.Sample{{
-		Container: "web", CgroupID: 7, Pid: 4242, Tid: 4243, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 4, Errors: 1, TotalNs: 20,
+		Container: "web", CgroupID: 7, Pid: 4242, Tid: 4243, Ppid: 111, Uid: 33, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 4, Errors: 1, TotalNs: 20,
 	}}, store.FlushMeta{ContainerCount: 1, Walks: 2}); err != nil {
 		t.Fatal(err)
 	}
@@ -97,24 +97,36 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 		t.Fatalf("openapi paths = %v", paths)
 	}
 	statProps := comps["schemas"].(map[string]any)["SyscallStat"].(map[string]any)["properties"].(map[string]any)
-	if _, ok := statProps["pid"]; !ok {
-		t.Fatal("openapi SyscallStat has no pid")
-	}
-	if _, ok := statProps["tid"]; !ok {
-		t.Fatal("openapi SyscallStat has no tid")
-	}
-	statsOp := paths["/stats/v1/syscall-stats"].(map[string]any)["get"].(map[string]any)
-	foundPidParam, foundTidParam := false, false
-	for _, p := range statsOp["parameters"].([]any) {
-		switch p.(map[string]any)["name"] {
-		case "pid":
-			foundPidParam = true
-		case "tid":
-			foundTidParam = true
+	for _, field := range []string{"pid", "tid", "ppid", "uid"} {
+		if _, ok := statProps[field]; !ok {
+			t.Fatalf("openapi SyscallStat has no %s", field)
 		}
 	}
-	if !foundPidParam || !foundTidParam {
-		t.Fatal("openapi syscall-stats is missing pid or tid")
+	statsOp := paths["/stats/v1/syscall-stats"].(map[string]any)["get"].(map[string]any)
+	wantParams := map[string]bool{"pid": false, "tid": false, "ppid": false, "uid": false}
+	for _, p := range statsOp["parameters"].([]any) {
+		name, _ := p.(map[string]any)["name"].(string)
+		if _, ok := wantParams[name]; ok {
+			wantParams[name] = true
+		}
+	}
+	for name, found := range wantParams {
+		if !found {
+			t.Fatalf("openapi syscall-stats is missing %s", name)
+		}
+	}
+	forksOp := paths["/stats/v1/forks"].(map[string]any)["get"].(map[string]any)
+	if forksOp["operationId"] != "listForks" {
+		t.Fatalf("forks operation = %#v", forksOp)
+	}
+	if sec, _ := forksOp["security"].([]any); len(sec) != 1 {
+		t.Fatalf("forks security = %#v", forksOp["security"])
+	}
+	forkProps := comps["schemas"].(map[string]any)["ProcessFork"].(map[string]any)["properties"].(map[string]any)
+	for _, field := range []string{"parent_pid", "parent_uid", "parent_comm", "child_pid", "child_uid", "child_comm", "first_seen", "last_seen"} {
+		if _, ok := forkProps[field]; !ok {
+			t.Fatalf("openapi ProcessFork has no %s", field)
+		}
 	}
 	syscallOp := paths["/stats/v1/syscalls"].(map[string]any)["get"].(map[string]any)
 	if syscallOp["operationId"] != "listSyscalls" {
@@ -180,6 +192,8 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 		SyscallStats []struct {
 			Pid    *uint32 `json:"pid"`
 			Tid    *uint32 `json:"tid"`
+			Ppid   *uint32 `json:"ppid"`
+			Uid    *uint32 `json:"uid"`
 			Comm   string  `json:"comm"`
 			Calls  uint64  `json:"calls"`
 			Errors uint64  `json:"errors"`
@@ -189,7 +203,9 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := body.SyscallStats
-	if len(row) != 1 || row[0].Calls != 4 || row[0].Errors != 1 || row[0].Comm != "nginx" || row[0].Pid == nil || *row[0].Pid != 4242 || row[0].Tid == nil || *row[0].Tid != 4243 {
+	if len(row) != 1 || row[0].Calls != 4 || row[0].Errors != 1 || row[0].Comm != "nginx" ||
+		row[0].Pid == nil || *row[0].Pid != 4242 || row[0].Tid == nil || *row[0].Tid != 4243 ||
+		row[0].Ppid == nil || *row[0].Ppid != 111 || row[0].Uid == nil || *row[0].Uid != 33 {
 		t.Fatalf("stats = %+v, want the window inside the last hour", row)
 	}
 
@@ -231,12 +247,76 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 		t.Fatalf("tid filter = %+v, want the older thread", tidBody.SyscallStats)
 	}
 
-	badPid := httptest.NewRequest(http.MethodGet, "/stats/v1/syscall-stats?pid=-1", nil)
-	badPid.Header.Set("Authorization", "Bearer "+issued.AccessToken)
-	badRec := httptest.NewRecorder()
-	h.ServeHTTP(badRec, badPid)
-	if badRec.Code != http.StatusBadRequest {
-		t.Fatalf("pid -1 status = %d", badRec.Code)
+	byPpid := httptest.NewRequest(http.MethodGet, "/stats/v1/syscall-stats?ppid=111&uid=33", nil)
+	byPpid.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	byPpidRec := httptest.NewRecorder()
+	h.ServeHTTP(byPpidRec, byPpid)
+	if byPpidRec.Code != http.StatusOK {
+		t.Fatalf("ppid/uid filter status = %d body %s", byPpidRec.Code, byPpidRec.Body.Bytes())
+	}
+	var ppidBody struct {
+		SyscallStats []struct {
+			Calls uint64 `json:"calls"`
+		} `json:"syscall_stats"`
+	}
+	if err := json.Unmarshal(byPpidRec.Body.Bytes(), &ppidBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(ppidBody.SyscallStats) != 1 || ppidBody.SyscallStats[0].Calls != 4 {
+		t.Fatalf("ppid/uid filter = %+v, want child pid 4242", ppidBody.SyscallStats)
+	}
+
+	for _, bad := range []string{
+		"/stats/v1/syscall-stats?pid=-1",
+		"/stats/v1/syscall-stats?ppid=-1",
+		"/stats/v1/syscall-stats?uid=-1",
+		"/stats/v1/forks?parent_pid=-1",
+		"/stats/v1/forks?child_pid=-1",
+		"/stats/v1/forks?uid=-1",
+	} {
+		req := httptest.NewRequest(http.MethodGet, bad, nil)
+		req.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s status = %d, want 400", bad, rec.Code)
+		}
+	}
+
+	noForks := httptest.NewRecorder()
+	h.ServeHTTP(noForks, httptest.NewRequest(http.MethodGet, "/stats/v1/forks", nil))
+	if noForks.Code != http.StatusUnauthorized {
+		t.Fatalf("forks missing token status = %d", noForks.Code)
+	}
+	forksReq := httptest.NewRequest(http.MethodGet, "/stats/v1/forks?parent_pid=111&uid=33", nil)
+	forksReq.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	forksRec := httptest.NewRecorder()
+	h.ServeHTTP(forksRec, forksReq)
+	if forksRec.Code != http.StatusOK {
+		t.Fatalf("forks status = %d body %s", forksRec.Code, forksRec.Body.Bytes())
+	}
+	var forksBody struct {
+		Forks []struct {
+			Container  string  `json:"container"`
+			ParentPid  uint32  `json:"parent_pid"`
+			ParentUid  *uint32 `json:"parent_uid"`
+			ParentComm *string `json:"parent_comm"`
+			ChildPid   uint32  `json:"child_pid"`
+			ChildUid   *uint32 `json:"child_uid"`
+			ChildComm  string  `json:"child_comm"`
+			FirstSeen  string  `json:"first_seen"`
+			LastSeen   string  `json:"last_seen"`
+		} `json:"forks"`
+	}
+	if err := json.Unmarshal(forksRec.Body.Bytes(), &forksBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(forksBody.Forks) != 1 || forksBody.Forks[0].ParentPid != 111 ||
+		forksBody.Forks[0].ParentUid == nil || *forksBody.Forks[0].ParentUid != 0 ||
+		forksBody.Forks[0].ParentComm == nil || *forksBody.Forks[0].ParentComm != "nginx" ||
+		forksBody.Forks[0].ChildPid != 4242 || forksBody.Forks[0].ChildUid == nil || *forksBody.Forks[0].ChildUid != 33 ||
+		forksBody.Forks[0].ChildComm != "nginx" {
+		t.Fatalf("forks = %+v", forksBody.Forks)
 	}
 
 	noTable := httptest.NewRecorder()

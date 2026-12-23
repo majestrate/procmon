@@ -59,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	s.oauth.Register(mux)
 	mux.HandleFunc("GET "+s.oauth.Path("/openapi.json"), s.serveOpenAPI)
 	mux.Handle("GET "+s.oauth.Path("/v1/syscall-stats"), s.authed(http.HandlerFunc(s.serveStats)))
+	mux.Handle("GET "+s.oauth.Path("/v1/forks"), s.authed(http.HandlerFunc(s.serveForks)))
 	mux.Handle("GET "+s.oauth.Path("/v1/flushes"), s.authed(http.HandlerFunc(s.serveFlushes)))
 	mux.Handle("GET "+s.oauth.Path("/v1/syscalls"), s.authed(http.HandlerFunc(s.serveSyscalls)))
 	mux.Handle("GET "+s.oauth.Path("/v1/arch"), s.authed(http.HandlerFunc(s.serveArch)))
@@ -103,6 +104,8 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 		Container:   f.container,
 		Pid:         f.pid,
 		Tid:         f.tid,
+		Ppid:        f.ppid,
+		Uid:         f.uid,
 		Comm:        f.comm,
 		SyscallName: f.syscall,
 		Since:       f.since,
@@ -121,6 +124,8 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 			CgroupID:    st.CgroupID,
 			Pid:         st.Pid,
 			Tid:         st.Tid,
+			Ppid:        st.Ppid,
+			Uid:         st.Uid,
 			Comm:        st.Comm,
 			SyscallNr:   st.SyscallNr,
 			SyscallName: st.SyscallName,
@@ -130,6 +135,36 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, statsResponse{SyscallStats: out})
+}
+
+func (s *Server) serveForks(w http.ResponseWriter, r *http.Request) {
+	f, err := s.forkFilter(r)
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	forks, err := s.reader.Forks(r.Context(), f)
+	if err != nil {
+		slog.Error("forks query", "err", err)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
+		return
+	}
+	out := make([]forkJSON, 0, len(forks))
+	for _, fk := range forks {
+		out = append(out, forkJSON{
+			Container:  fk.Container,
+			CgroupID:   fk.CgroupID,
+			ParentPid:  fk.ParentPid,
+			ParentUid:  fk.ParentUid,
+			ParentComm: fk.ParentComm,
+			ChildPid:   fk.ChildPid,
+			ChildUid:   fk.ChildUid,
+			ChildComm:  fk.ChildComm,
+			FirstSeen:  formatTime(fk.FirstSeen),
+			LastSeen:   formatTime(fk.LastSeen),
+		})
+	}
+	writeJSON(w, http.StatusOK, forksResponse{Forks: out})
 }
 
 func (s *Server) serveSyscalls(w http.ResponseWriter, r *http.Request) {
@@ -183,6 +218,8 @@ type queryFilter struct {
 	container string
 	pid       *uint32
 	tid       *uint32
+	ppid      *uint32
+	uid       *uint32
 	comm      string
 	syscall   string
 	since     time.Time
@@ -229,8 +266,59 @@ func (s *Server) filter(r *http.Request, withSeries bool) (queryFilter, error) {
 			}
 			f.tid = &tid
 		}
+		if raw := q.Get("ppid"); raw != "" {
+			ppid, err := parseU32(raw, "ppid")
+			if err != nil {
+				return queryFilter{}, err
+			}
+			f.ppid = &ppid
+		}
+		if raw := q.Get("uid"); raw != "" {
+			uid, err := parseU32(raw, "uid")
+			if err != nil {
+				return queryFilter{}, err
+			}
+			f.uid = &uid
+		}
 		f.comm = q.Get("comm")
 		f.syscall = q.Get("syscall")
+	}
+	return f, nil
+}
+
+func (s *Server) forkFilter(r *http.Request) (store.ForkFilter, error) {
+	base, err := s.filter(r, false)
+	if err != nil {
+		return store.ForkFilter{}, err
+	}
+	q := r.URL.Query()
+	f := store.ForkFilter{
+		Container: q.Get("container"),
+		Comm:      q.Get("comm"),
+		Since:     base.since,
+		Until:     base.until,
+		Limit:     base.limit,
+	}
+	if raw := q.Get("parent_pid"); raw != "" {
+		v, err := parseU32(raw, "parent_pid")
+		if err != nil {
+			return store.ForkFilter{}, err
+		}
+		f.ParentPid = &v
+	}
+	if raw := q.Get("child_pid"); raw != "" {
+		v, err := parseU32(raw, "child_pid")
+		if err != nil {
+			return store.ForkFilter{}, err
+		}
+		f.ChildPid = &v
+	}
+	if raw := q.Get("uid"); raw != "" {
+		v, err := parseU32(raw, "uid")
+		if err != nil {
+			return store.ForkFilter{}, err
+		}
+		f.Uid = &v
 	}
 	return f, nil
 }
@@ -273,12 +361,31 @@ type statJSON struct {
 	CgroupID    uint64  `json:"cgroup_id"`
 	Pid         *uint32 `json:"pid"`
 	Tid         *uint32 `json:"tid"`
+	Ppid        *uint32 `json:"ppid"`
+	Uid         *uint32 `json:"uid"`
 	Comm        string  `json:"comm"`
 	SyscallNr   uint32  `json:"syscall_nr"`
 	SyscallName string  `json:"syscall_name"`
 	Calls       uint64  `json:"calls"`
 	Errors      uint64  `json:"errors"`
 	TotalNs     uint64  `json:"total_ns"`
+}
+
+type forksResponse struct {
+	Forks []forkJSON `json:"forks"`
+}
+
+type forkJSON struct {
+	Container  string  `json:"container"`
+	CgroupID   uint64  `json:"cgroup_id"`
+	ParentPid  uint32  `json:"parent_pid"`
+	ParentUid  *uint32 `json:"parent_uid"`
+	ParentComm *string `json:"parent_comm"`
+	ChildPid   uint32  `json:"child_pid"`
+	ChildUid   *uint32 `json:"child_uid"`
+	ChildComm  string  `json:"child_comm"`
+	FirstSeen  string  `json:"first_seen"`
+	LastSeen   string  `json:"last_seen"`
 }
 
 type syscallsResponse struct {

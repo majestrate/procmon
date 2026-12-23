@@ -19,6 +19,8 @@ type monitorInflightVal struct {
 	CgroupId  uint64
 	Pid       uint32
 	Tid       uint32
+	Ppid      uint32
+	Uid       uint32
 	SyscallNr uint32
 	Pad       uint32
 	Comm      [16]int8
@@ -29,6 +31,8 @@ type monitorMetricKey struct {
 	CgroupId  uint64
 	Pid       uint32
 	Tid       uint32
+	Ppid      uint32
+	Uid       uint32
 	SyscallNr uint32
 	Pad       uint32
 	Comm      [16]int8

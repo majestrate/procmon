@@ -290,8 +290,8 @@ INSERT INTO syscall_stats (
 	if err := s.db.QueryRow(`SELECT MAX(version_id) FROM goose_db_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 {
-		t.Fatalf("goose version = %d, want 3", version)
+	if version != 4 {
+		t.Fatalf("goose version = %d, want 4", version)
 	}
 	var commCol int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('syscall_stats') WHERE name = 'comm'`).Scan(&commCol); err != nil {
@@ -323,8 +323,8 @@ GROUP BY p.id`).Scan(&pid, &comm, &calls); err != nil {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stats) != 2 || stats[0].Pid != nil || stats[0].Tid != nil || stats[1].Pid != nil || stats[1].Tid != nil || stats[0].Comm != "nginx" {
-		t.Fatalf("legacy stats = %+v, want two nginx rows with a null pid and tid", stats)
+	if len(stats) != 2 || stats[0].Pid != nil || stats[0].Tid != nil || stats[0].Ppid != nil || stats[0].Uid != nil || stats[1].Pid != nil || stats[1].Tid != nil || stats[1].Ppid != nil || stats[1].Uid != nil || stats[0].Comm != "nginx" {
+		t.Fatalf("legacy stats = %+v, want two nginx rows with null pid, tid, ppid, and uid", stats)
 	}
 
 	base := time.Unix(1_700_000_000, 0).UTC()
@@ -436,15 +436,154 @@ INSERT INTO goose_db_version (version_id, is_applied) VALUES (0, 1), (1, 1), (2,
 		if st.Pid == nil || *st.Pid != 7 || st.Comm != "nginx" {
 			t.Fatalf("stat = %+v", st)
 		}
-		if st.Tid == nil && st.Calls == 5 {
+		if st.Tid == nil && st.Ppid == nil && st.Uid == nil && st.Calls == 5 {
 			sawOld = true
 		}
-		if st.Tid != nil && *st.Tid == 9 && st.Calls == 2 {
+		if st.Tid != nil && *st.Tid == 9 && st.Ppid != nil && st.Uid != nil && st.Calls == 2 {
 			sawNew = true
 		}
 	}
 	if !sawOld || !sawNew {
 		t.Fatalf("stats = %+v, want a null tid and tid 9", stats)
+	}
+}
+
+func TestMigrateAddsPpidAndUid(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+CREATE TABLE pid_comm (
+    id INTEGER PRIMARY KEY,
+    pid INTEGER,
+    comm TEXT NOT NULL,
+    tid INTEGER
+);
+CREATE UNIQUE INDEX idx_pid_comm_thread ON pid_comm(pid, tid, comm) WHERE pid IS NOT NULL AND tid IS NOT NULL;
+CREATE UNIQUE INDEX idx_pid_comm_pid_only ON pid_comm(pid, comm) WHERE pid IS NOT NULL AND tid IS NULL;
+CREATE UNIQUE INDEX idx_pid_comm_legacy ON pid_comm(comm) WHERE pid IS NULL;
+INSERT INTO pid_comm (pid, tid, comm) VALUES (7, 9, 'nginx');
+CREATE TABLE syscall_stats (
+    id INTEGER PRIMARY KEY,
+    window_start INTEGER NOT NULL,
+    window_end INTEGER NOT NULL,
+    container TEXT NOT NULL,
+    cgroup_id INTEGER NOT NULL,
+    pid_comm_id INTEGER NOT NULL REFERENCES pid_comm(id),
+    syscall_nr INTEGER NOT NULL,
+    syscall_name TEXT NOT NULL,
+    calls INTEGER NOT NULL,
+    errors INTEGER NOT NULL,
+    total_ns INTEGER NOT NULL
+);
+INSERT INTO syscall_stats (
+    window_start, window_end, container, cgroup_id, pid_comm_id,
+    syscall_nr, syscall_name, calls, errors, total_ns
+) VALUES (1, 2, 'web', 7, 1, 0, 'read', 5, 0, 10);
+CREATE TABLE collector_flushes (
+    id INTEGER PRIMARY KEY,
+    window_start INTEGER NOT NULL,
+    window_end INTEGER NOT NULL,
+    container_count INTEGER NOT NULL,
+    row_count INTEGER NOT NULL,
+    calls INTEGER NOT NULL,
+    errors INTEGER NOT NULL,
+    dropped INTEGER NOT NULL,
+    walks INTEGER NOT NULL
+);
+CREATE TABLE goose_db_version (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id INTEGER NOT NULL,
+    is_applied INTEGER NOT NULL,
+    tstamp TIMESTAMP DEFAULT (datetime('now'))
+);
+INSERT INTO goose_db_version (version_id, is_applied) VALUES (0, 1), (1, 1), (2, 1), (3, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var ppid, uid sql.NullInt64
+	if err := s.db.QueryRow(`SELECT ppid, uid FROM pid_comm WHERE pid = 7 AND tid = 9 AND comm = 'nginx'`).Scan(&ppid, &uid); err != nil {
+		t.Fatal(err)
+	}
+	if ppid.Valid || uid.Valid {
+		t.Fatalf("migrated ppid=%v uid=%v, want both null", ppid, uid)
+	}
+
+	base := time.Unix(1_700_000_000, 0).UTC()
+	if err := s.Write(base, base, []Sample{{
+		Container: "web", CgroupID: 7, Pid: 7, Tid: 9, Ppid: 1, Uid: 33, Comm: "nginx",
+		SyscallNr: 0, SyscallName: "read", Calls: 2,
+	}}, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countPidComm(t, s); n != 2 {
+		t.Fatalf("pid_comm rows = %d, want the v3 row and the v4 row", n)
+	}
+
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	stats, err := r.SyscallStats(context.Background(), StatsFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats) != 2 {
+		t.Fatalf("stats = %+v, want legacy and new rows", stats)
+	}
+	var sawLegacy, sawFull bool
+	for _, st := range stats {
+		if st.Ppid == nil && st.Uid == nil && st.Calls == 5 {
+			sawLegacy = true
+		}
+		if st.Ppid != nil && *st.Ppid == 1 && st.Uid != nil && *st.Uid == 33 && st.Calls == 2 {
+			sawFull = true
+		}
+	}
+	if !sawLegacy || !sawFull {
+		t.Fatalf("stats = %+v, want legacy row and ppid=1 uid=33 row", stats)
+	}
+
+	forks, err := r.Forks(context.Background(), ForkFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(forks) != 1 || forks[0].ParentPid != 1 || forks[0].ChildPid != 7 || forks[0].ChildUid == nil || *forks[0].ChildUid != 33 {
+		t.Fatalf("forks = %+v, want only the v4 row with ppid=1 child_pid=7 uid=33", forks)
+	}
+}
+
+func TestPidCommSeparatesPpidAndUid(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	s, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	base := time.Unix(1_700_000_000, 0).UTC()
+	samples := []Sample{
+		{Container: "web", CgroupID: 7, Pid: 100, Tid: 100, Ppid: 10, Uid: 0, Comm: "worker", SyscallNr: 0, SyscallName: "read", Calls: 3},
+		{Container: "web", CgroupID: 7, Pid: 100, Tid: 100, Ppid: 10, Uid: 1000, Comm: "worker", SyscallNr: 0, SyscallName: "read", Calls: 5},
+		{Container: "web", CgroupID: 7, Pid: 100, Tid: 100, Ppid: 1, Uid: 1000, Comm: "worker", SyscallNr: 0, SyscallName: "read", Calls: 7},
+	}
+	if err := s.Write(base, base, samples, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countPidComm(t, s); n != 3 {
+		t.Fatalf("pid_comm rows = %d, want 3 distinct (ppid, uid) combinations", n)
 	}
 }
 

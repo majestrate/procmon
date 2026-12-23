@@ -4,20 +4,22 @@ procmon monitors system calls made by processes inside LXC containers for audit 
 
 The eBPF program attaches to the raw syscall tracepoint, which fires for userland entries. A task is counted when a cgroup v2 ancestor is a directory named `lxc.payload.<name>` (LXC's payload cgroup). The innermost matching payload wins, so nested LXC is attributed to the inner container. Docker containers are omitted. `lxc.monitor.*` holds the host-side monitor and is omitted. Packages are built for x86-64 and aarch64 and expect Debian Trixie with cgroup v2. Go and Debian call the aarch64 machine arm64. The kernel name is aarch64. amd64 uses the x86-64 syscall table. arm64 uses the aarch64 table.
 
-Aggregates live in a per-CPU kernel hash keyed by container cgroup, process id, thread id, process name, and syscall number. The process id is the thread group id. The thread id is the task's own id. The process name is the comm captured when the call starts, and it stays in the key so a rename does not merge two names. Each flush moves that hash into SQLite and starts a new window. `calls` is the number of entries, `errors` counts returns in [-4095, -1], and `total_ns` is the sum of time spent in the call.
+Aggregates live in a per-CPU kernel hash keyed by container cgroup, process id, thread id, parent process id, user id, process name, and syscall number. The process id is the thread group id. The thread id is the task's own id. The parent process id (`ppid`) is the `real_parent` thread group id read via CO-RE. The user id (`uid`) is the host (`init_user_ns`) uid from `bpf_get_current_uid_gid`. The process name is the comm captured when the call starts, and `ppid`, `uid`, and `comm` stay in the key so a reparent, `setuid`, or rename does not merge two identities. Each flush moves that hash into SQLite and starts a new window. `calls` is the number of entries, `errors` counts returns in [-4095, -1], and `total_ns` is the sum of time spent in the call.
 
 Times in the database are unix nanoseconds. Schema changes are goose migrations in `internal/store/migrations`. The daemon applies them when it opens the database. `procmon-api` does not migrate.
 
 Runtime SQL is an embedded file, one statement per file, prepared when that database is opened. Collector statements are `internal/store/sql/write`, prepared by `store.Open` after the migrations. Reader statements are `internal/store/sql/read`: `table_exists` is prepared first, and the other statements are prepared after `syscall_stats` and `pid_comm` exist. OAuth schema is `internal/oauth/sql/schema`, executed on open, and client queries are `internal/oauth/sql/query`. Connection pragmas are SQLite DSN `_pragma` parameters. Opening the database fails when the files in a directory and the names the code prepares are not the same set. Goose migrations are not prepared.
 
-`pid_comm` is the intersection of process id, thread id, and the comm captured for that thread. One process has many threads, one thread can be observed under more than one name, and one name is shared by many threads. `syscall_stats` references `pid_comm` instead of storing the name itself. A null `pid` is a row migrated from a database that did not record process ids. A null `tid` is a row migrated from a database that did not record thread ids.
+`pid_comm` is the intersection of process id, thread id, parent process id, user id, and the comm captured for that thread. One process has many threads, one thread can be observed under more than one name or user id, and one name is shared by many threads. `syscall_stats` references `pid_comm` instead of storing those fields directly. A null `pid` is a row migrated from a database that did not record process ids. A null `tid` is a row migrated from a database that did not record thread ids. Null `ppid` and `uid` are rows migrated from a database that did not record parent process ids or user ids. `process_forks` is a SQL view projecting parent-to-child process relationships from `pid_comm` and `syscall_stats`.
 
 ```
-pid_comm(id, pid, tid, comm)
+pid_comm(id, pid, tid, ppid, uid, comm)
 syscall_stats(window_start, window_end, container, cgroup_id, pid_comm_id,
               syscall_nr, syscall_name, calls, errors, total_ns)
 collector_flushes(window_start, window_end, container_count, row_count,
                   calls, errors, dropped, walks)
+process_forks(container, cgroup_id, parent_pid, parent_uid, parent_comm,
+              child_pid, child_uid, child_comm, first_seen, last_seen)  -- view
 ```
 
 `dropped` counts aggregates that did not fit in the kernel map. `walks` counts cgroup-ancestor walks after a cache miss.
@@ -26,12 +28,12 @@ Example, totals for the last hour:
 
 ```
 sqlite3 /var/lib/procmon/metrics.db \
-  "SELECT s.container, p.pid, p.tid, p.comm, s.syscall_name,
+  "SELECT s.container, p.pid, p.tid, p.ppid, p.uid, p.comm, s.syscall_name,
           SUM(s.calls) AS calls, SUM(s.errors) AS errors
    FROM syscall_stats AS s
    JOIN pid_comm AS p ON p.id = s.pid_comm_id
    WHERE s.window_end > (strftime('%s','now') - 3600) * 1000000000
-   GROUP BY s.container, p.pid, p.tid, p.comm, s.syscall_name
+   GROUP BY s.container, p.pid, p.tid, p.ppid, p.uid, p.comm, s.syscall_name
    ORDER BY calls DESC;"
 ```
 
@@ -117,4 +119,4 @@ curl https://procmon.example/.well-known/oauth-authorization-server/procmon
 
 The same paths are on the unix socket. Metadata still names `base_url`, not the socket.
 
-`since` and `until` are RFC3339 timestamps, or a Go duration such as `1h` meaning that far before now. `until` is exclusive. `since=1h` matches the last hour. `GET /v1/syscall-stats` also accepts `pid`, `tid`, and `comm`. `pid` is the thread group id, `tid` is the thread id, and `comm` is the name from `pid_comm`. A row recorded before process ids were collected has a null `pid`. A row recorded before thread ids were collected has a null `tid`.
+`since` and `until` are RFC3339 timestamps, or a Go duration such as `1h` meaning that far before now. `until` is exclusive. `since=1h` matches the last hour. `GET /v1/syscall-stats` also accepts `pid`, `tid`, `ppid`, `uid`, and `comm`. `pid` is the thread group id, `tid` is the thread id, `ppid` is the parent thread group id, `uid` is the host user id, and `comm` is the name from `pid_comm`. A row recorded before process ids were collected has a null `pid`. A row recorded before thread ids were collected has a null `tid`. A row recorded before parent process ids and user ids were collected has null `ppid` and `uid`. `GET /v1/forks` queries the `process_forks` view and accepts `container`, `parent_pid`, `child_pid`, `uid`, `comm`, `since`, `until`, and `limit`.

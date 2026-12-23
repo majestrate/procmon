@@ -37,7 +37,8 @@ userland entries, and to
 so a finished task is dropped.
 .SH METRICS
 Aggregates stay in a per-CPU kernel hash keyed by payload cgroup id,
-thread-group id, thread id, the comm captured when the call starts, and
+thread-group id, thread id, parent thread-group id, host user id,
+the comm captured when the call starts, and
 the host syscall number.
 amd64 uses the x86-64 table.
 arm64 uses the aarch64 table.
@@ -45,7 +46,17 @@ The high half of
 .B bpf_get_current_pid_tgid
 is the thread-group id.
 The low half is the thread id.
-Comm stays in the key so a rename does not merge two names.
+The parent thread-group id is read from
+.B real_parent\->tgid
+via CO-RE.
+The low half of
+.B bpf_get_current_uid_gid
+is the host user id.
+.BR ppid ,
+.BR uid ,
+and
+.B comm
+stay in the key so a reparent, setuid, or rename does not merge two identities.
 .B calls
 is the number of entries,
 .B errors
@@ -109,13 +120,14 @@ The other statements are prepared after
 and
 .B pid_comm
 are present, so a new metrics query can name those tables.
-.B syscall_stats
+.B syscall_stats ,
+.B forks ,
 and
 .B flushes
 are one statement each.
 Every optional predicate is a flag placeholder and a value placeholder.
-A flag of 0 disables that predicate, so a process id, thread id, or
-timestamp of 0 can still be selected.
+A flag of 0 disables that predicate, so a process id, thread id, parent
+process id, user id, or timestamp of 0 can still be selected.
 .TP
 .B internal/oauth/sql/schema
 Prepared and executed, in the listed order, before the client queries.
@@ -189,13 +201,23 @@ are RFC3339 timestamps, or a Go duration meaning that far before now.
 .B until
 is exclusive.
 .B pid
-is the thread-group id and
+is the thread-group id,
 .B tid
-is the thread id.
+is the thread id,
+.B ppid
+is the parent thread-group id, and
+.B uid
+is the host user id.
 A legacy row can have a null
-.B pid
-or a null
-.BR tid .
+.BR pid ,
+.BR tid ,
+.BR ppid ,
+or
+.BR uid .
+.B GET /v1/forks
+queries the
+.B process_forks
+view.
 .B GET /v1/syscalls
 returns the numbers assigned by the ABI of this process and omits numbers that ABI leaves unassigned.
 .B GET /v1/arch

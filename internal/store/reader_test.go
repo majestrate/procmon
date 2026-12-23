@@ -134,14 +134,14 @@ func TestReadOnlyFiltersZeroIDs(t *testing.T) {
 	}
 	base := time.Unix(0, 0).UTC()
 	if err := w.Write(base, base, []Sample{{
-		Container: "web", CgroupID: 1, Pid: 0, Tid: 0, Comm: "swapper",
+		Container: "web", CgroupID: 1, Pid: 0, Tid: 0, Ppid: 0, Uid: 0, Comm: "swapper",
 		SyscallNr: 0, SyscallName: "read", Calls: 2,
 	}}, FlushMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	later := base.Add(time.Hour)
 	if err := w.Write(base, later, []Sample{{
-		Container: "web", CgroupID: 1, Pid: 1, Tid: 1, Comm: "init",
+		Container: "web", CgroupID: 1, Pid: 1, Tid: 1, Ppid: 0, Uid: 1000, Comm: "init",
 		SyscallNr: 0, SyscallName: "read", Calls: 9,
 	}}, FlushMeta{}); err != nil {
 		t.Fatal(err)
@@ -156,11 +156,11 @@ func TestReadOnlyFiltersZeroIDs(t *testing.T) {
 	}
 	defer r.Close()
 	zero := uint32(0)
-	stats, err := r.SyscallStats(context.Background(), StatsFilter{Pid: &zero, Tid: &zero, Limit: 10})
+	stats, err := r.SyscallStats(context.Background(), StatsFilter{Pid: &zero, Tid: &zero, Ppid: &zero, Uid: &zero, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stats) != 1 || stats[0].Calls != 2 || stats[0].Pid == nil || *stats[0].Pid != 0 || stats[0].Tid == nil || *stats[0].Tid != 0 {
+	if len(stats) != 1 || stats[0].Calls != 2 || stats[0].Pid == nil || *stats[0].Pid != 0 || stats[0].Tid == nil || *stats[0].Tid != 0 || stats[0].Ppid == nil || *stats[0].Ppid != 0 || stats[0].Uid == nil || *stats[0].Uid != 0 {
 		t.Fatalf("zero ids = %+v", stats)
 	}
 	sinceEpoch, err := r.SyscallStats(context.Background(), StatsFilter{Since: base, Limit: 10})
@@ -176,6 +176,141 @@ func TestReadOnlyFiltersZeroIDs(t *testing.T) {
 	}
 	if len(onlyLater) != 1 || !onlyLater[0].WindowEnd.Equal(later) {
 		t.Fatalf("flushes since later = %+v", onlyLater)
+	}
+}
+
+func TestReadOnlyFiltersPpidAndUid(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	w, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Unix(1_700_000_000, 0).UTC()
+	samples := []Sample{
+		{Container: "web", CgroupID: 7, Pid: 10, Tid: 10, Ppid: 1, Uid: 0, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 4},
+		{Container: "web", CgroupID: 7, Pid: 20, Tid: 20, Ppid: 10, Uid: 33, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 6},
+		{Container: "web", CgroupID: 7, Pid: 21, Tid: 21, Ppid: 10, Uid: 1000, Comm: "worker", SyscallNr: 0, SyscallName: "read", Calls: 8},
+	}
+	if err := w.Write(base, base, samples, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	ppid := uint32(10)
+	byPpid, err := r.SyscallStats(context.Background(), StatsFilter{Ppid: &ppid, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byPpid) != 2 {
+		t.Fatalf("ppid=10 stats = %+v, want 2 children", byPpid)
+	}
+
+	uid := uint32(33)
+	byBoth, err := r.SyscallStats(context.Background(), StatsFilter{Ppid: &ppid, Uid: &uid, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byBoth) != 1 || byBoth[0].Pid == nil || *byBoth[0].Pid != 20 || byBoth[0].Ppid == nil || *byBoth[0].Ppid != 10 || byBoth[0].Uid == nil || *byBoth[0].Uid != 33 {
+		t.Fatalf("ppid=10 uid=33 = %+v", byBoth)
+	}
+}
+
+func TestReadOnlyProcessForks(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	w, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_700_000_000, 0).UTC()
+	t1 := t0.Add(30 * time.Second)
+	t2 := t1.Add(30 * time.Second)
+
+	// Window 1: parent pid 100 (host parent 1, outside container) and child pid 200 with two threads.
+	if err := w.Write(t0, t1, []Sample{
+		{Container: "web", CgroupID: 7, Pid: 100, Tid: 100, Ppid: 1, Uid: 0, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 5},
+		{Container: "web", CgroupID: 7, Pid: 200, Tid: 200, Ppid: 100, Uid: 33, Comm: "nginx-worker", SyscallNr: 0, SyscallName: "read", Calls: 3},
+		{Container: "web", CgroupID: 7, Pid: 200, Tid: 201, Ppid: 100, Uid: 33, Comm: "nginx-worker", SyscallNr: 1, SyscallName: "write", Calls: 4},
+	}, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	// Window 2: child 200 continues and spawns grandchild 300.
+	if err := w.Write(t1, t2, []Sample{
+		{Container: "web", CgroupID: 7, Pid: 200, Tid: 200, Ppid: 100, Uid: 33, Comm: "nginx-worker", SyscallNr: 0, SyscallName: "read", Calls: 2},
+		{Container: "web", CgroupID: 7, Pid: 300, Tid: 300, Ppid: 200, Uid: 33, Comm: "helper", SyscallNr: 0, SyscallName: "read", Calls: 1},
+	}, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	ctx := context.Background()
+	all, err := r.Forks(ctx, ForkFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expect 3 distinct parent->child relationships: 1->100, 100->200 (threads collapsed), 200->300.
+	if len(all) != 3 {
+		t.Fatalf("forks = %+v, want 3 rows", all)
+	}
+
+	parent := uint32(100)
+	children, err := r.Forks(ctx, ForkFilter{ParentPid: &parent, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(children) != 1 {
+		t.Fatalf("parent 100 children = %+v, want 1", children)
+	}
+	c := children[0]
+	if c.ParentPid != 100 || c.ParentUid == nil || *c.ParentUid != 0 || c.ParentComm == nil || *c.ParentComm != "nginx" ||
+		c.ChildPid != 200 || c.ChildUid == nil || *c.ChildUid != 33 || c.ChildComm != "nginx-worker" ||
+		!c.FirstSeen.Equal(t0) || !c.LastSeen.Equal(t2) {
+		t.Fatalf("child fork = %+v", c)
+	}
+
+	// Host parent (pid 1) was never observed inside container, so parent_uid/parent_comm are nil.
+	hostParent := uint32(1)
+	top, err := r.Forks(ctx, ForkFilter{ParentPid: &hostParent, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(top) != 1 || top[0].ChildPid != 100 || top[0].ParentUid != nil || top[0].ParentComm != nil {
+		t.Fatalf("host parent fork = %+v, want nil parent_uid/parent_comm", top)
+	}
+
+	// Time filter on last_seen: since t2 excludes pid 100 (last_seen=t1).
+	recent, err := r.Forks(ctx, ForkFilter{Since: t2, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recent) != 2 {
+		t.Fatalf("recent forks = %+v, want 200 and 300", recent)
+	}
+
+	// Filter by child_pid and uid.
+	childPid := uint32(300)
+	uid := uint32(33)
+	one, err := r.Forks(ctx, ForkFilter{ChildPid: &childPid, Uid: &uid, Comm: "helper", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(one) != 1 || one[0].ParentPid != 200 || one[0].ParentComm == nil || *one[0].ParentComm != "nginx-worker" {
+		t.Fatalf("child 300 = %+v", one)
 	}
 }
 
@@ -248,7 +383,7 @@ func TestWindowRangeUsesIndex(t *testing.T) {
 		[]any{int64(0), int64(9), 10},
 		"SEARCH collector_flushes USING INDEX idx_collector_flushes_window_end")
 	assertSearch(t, r, "sql/read/syscall_stats.sql",
-		[]any{0, "", 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
+		[]any{0, "", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
 		"SEARCH s USING INDEX idx_syscall_stats_window_end")
 }
 

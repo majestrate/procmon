@@ -337,6 +337,8 @@ func (a *Agent) toSamples(metrics []bpf.Metric) []store.Sample {
 			CgroupID:    m.CgroupID,
 			Pid:         m.Pid,
 			Tid:         m.Tid,
+			Ppid:        m.Ppid,
+			Uid:         m.Uid,
 			Comm:        m.Comm,
 			SyscallNr:   m.Syscall,
 			SyscallName: syscalls.Name(m.Syscall),

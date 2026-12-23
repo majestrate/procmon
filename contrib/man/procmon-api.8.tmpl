@@ -171,6 +171,12 @@ Unauthenticated.
 Aggregated syscall counts.
 Requires the bearer token.
 .TP
+.B GET /procmon/v1/forks
+Parent-to-child process relationships from the
+.B process_forks
+view.
+Requires the bearer token.
+.TP
 .B GET /procmon/v1/flushes
 Collector flush windows.
 Requires the bearer token.
@@ -213,17 +219,39 @@ also accepts
 .BR container ,
 .BR pid ,
 .BR tid ,
+.BR ppid ,
+.BR uid ,
 .BR comm ,
 and
 .BR syscall .
 .B pid
-is the thread-group id and
+is the thread-group id,
 .B tid
-is the thread id.
+is the thread id,
+.B ppid
+is the parent thread-group id, and
+.B uid
+is the host user id.
 A row recorded before process ids were collected has a null
 .BR pid .
 A row recorded before thread ids were collected has a null
 .BR tid .
+A row recorded before parent process ids and user ids were collected has
+null
+.B ppid
+and
+.BR uid .
+.B forks
+accepts
+.BR container ,
+.BR parent_pid ,
+.BR child_pid ,
+.BR uid ,
+.BR comm ,
+.BR since ,
+.BR until ,
+and
+.BR limit .
 .SH SIGNALS
 .TP
 .B SIGHUP

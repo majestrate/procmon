@@ -22,11 +22,13 @@ type Reader struct {
 }
 
 // StatsFilter selects syscall_stats rows. Zero times are unbounded.
-// A nil Pid or Tid does not filter. Limit must be positive.
+// A nil Pid, Tid, Ppid, or Uid does not filter. Limit must be positive.
 type StatsFilter struct {
 	Container   string
 	Pid         *uint32
 	Tid         *uint32
+	Ppid        *uint32
+	Uid         *uint32
 	Comm        string
 	SyscallName string
 	Since       time.Time
@@ -36,18 +38,50 @@ type StatsFilter struct {
 
 // SyscallStat is syscall_stats summed across flush windows.
 // Pid is nil for rows migrated from a database that did not record process
-// ids. Tid is nil when the sample predates thread ids.
+// ids. Tid is nil when the sample predates thread ids. Ppid and Uid are nil
+// when the sample predates parent pid and user id collection.
 type SyscallStat struct {
 	Container   string
 	CgroupID    uint64
 	Pid         *uint32
 	Tid         *uint32
+	Ppid        *uint32
+	Uid         *uint32
 	Comm        string
 	SyscallNr   uint32
 	SyscallName string
 	Calls       uint64
 	Errors      uint64
 	TotalNs     uint64
+}
+
+// ForkFilter selects process_forks view rows. Zero times are unbounded.
+// A nil ParentPid, ChildPid, or Uid does not filter. Limit must be positive.
+type ForkFilter struct {
+	Container string
+	ParentPid *uint32
+	ChildPid  *uint32
+	Uid       *uint32
+	Comm      string
+	Since     time.Time
+	Until     time.Time
+	Limit     int
+}
+
+// ProcessFork is one row from the process_forks view.
+// ParentUid and ParentComm are nil when the parent process was not observed
+// inside a watched container.
+type ProcessFork struct {
+	Container  string
+	CgroupID   uint64
+	ParentPid  uint32
+	ParentUid  *uint32
+	ParentComm *string
+	ChildPid   uint32
+	ChildUid   *uint32
+	ChildComm  string
+	FirstSeen  time.Time
+	LastSeen   time.Time
 }
 
 // Flush is one collector_flushes row.
@@ -130,8 +164,8 @@ func (r *Reader) SyscallStats(ctx context.Context, f StatsFilter) ([]SyscallStat
 	for rows.Next() {
 		var s SyscallStat
 		var cgroup, nr, calls, errors, total int64
-		var pid, tid sql.NullInt64
-		if err := rows.Scan(&s.Container, &cgroup, &pid, &tid, &s.Comm, &nr, &s.SyscallName, &calls, &errors, &total); err != nil {
+		var pid, tid, ppid, uid sql.NullInt64
+		if err := rows.Scan(&s.Container, &cgroup, &pid, &tid, &ppid, &uid, &s.Comm, &nr, &s.SyscallName, &calls, &errors, &total); err != nil {
 			return nil, err
 		}
 		s.CgroupID = uint64(cgroup)
@@ -143,11 +177,77 @@ func (r *Reader) SyscallStats(ctx context.Context, f StatsFilter) ([]SyscallStat
 		if err != nil {
 			return nil, err
 		}
+		s.Ppid, err = u32Ptr(ppid, "ppid")
+		if err != nil {
+			return nil, err
+		}
+		s.Uid, err = u32Ptr(uid, "uid")
+		if err != nil {
+			return nil, err
+		}
 		s.SyscallNr = uint32(nr)
 		s.Calls = uint64(calls)
 		s.Errors = uint64(errors)
 		s.TotalNs = uint64(total)
 		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// Forks returns process_forks rows with last_seen in [Since, Until).
+func (r *Reader) Forks(ctx context.Context, f ForkFilter) ([]ProcessFork, error) {
+	if f.Limit < 1 {
+		return nil, fmt.Errorf("limit must be positive")
+	}
+	lo, hi, ok := windowBounds(f.Since, f.Until)
+	if !ok {
+		return []ProcessFork{}, nil
+	}
+	stmt, err := r.stmts.Get("forks")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := stmt.QueryContext(ctx, forkArgs(f, lo, hi)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ProcessFork{}
+	for rows.Next() {
+		var fk ProcessFork
+		var cgroup, parentPid, childPid, firstSeen, lastSeen int64
+		var parentUid, childUid sql.NullInt64
+		var parentComm sql.NullString
+		if err := rows.Scan(
+			&fk.Container, &cgroup, &parentPid, &parentUid, &parentComm,
+			&childPid, &childUid, &fk.ChildComm, &firstSeen, &lastSeen,
+		); err != nil {
+			return nil, err
+		}
+		if parentPid < 0 || parentPid > math.MaxUint32 {
+			return nil, fmt.Errorf("parent_pid %d out of range", parentPid)
+		}
+		if childPid < 0 || childPid > math.MaxUint32 {
+			return nil, fmt.Errorf("child_pid %d out of range", childPid)
+		}
+		fk.CgroupID = uint64(cgroup)
+		fk.ParentPid = uint32(parentPid)
+		fk.ParentUid, err = u32Ptr(parentUid, "parent_uid")
+		if err != nil {
+			return nil, err
+		}
+		if parentComm.Valid {
+			c := parentComm.String
+			fk.ParentComm = &c
+		}
+		fk.ChildPid = uint32(childPid)
+		fk.ChildUid, err = u32Ptr(childUid, "child_uid")
+		if err != nil {
+			return nil, err
+		}
+		fk.FirstSeen = time.Unix(0, firstSeen).UTC()
+		fk.LastSeen = time.Unix(0, lastSeen).UTC()
+		out = append(out, fk)
 	}
 	return out, rows.Err()
 }
@@ -213,7 +313,7 @@ func windowBounds(since, until time.Time) (lo, hi int64, ok bool) {
 
 // statsArgs is the flag and value for each optional equality, the inclusive
 // window_end bounds, and the limit. A flag of 0 leaves that predicate unset,
-// including when pid or tid is 0.
+// including when pid, tid, ppid, or uid is 0.
 func statsArgs(f StatsFilter, lo, hi int64) []any {
 	containerOn, container := 0, ""
 	if f.Container != "" {
@@ -227,6 +327,14 @@ func statsArgs(f StatsFilter, lo, hi int64) []any {
 	if f.Tid != nil {
 		tidOn, tid = 1, int64(*f.Tid)
 	}
+	ppidOn, ppid := 0, int64(0)
+	if f.Ppid != nil {
+		ppidOn, ppid = 1, int64(*f.Ppid)
+	}
+	uidOn, uid := 0, int64(0)
+	if f.Uid != nil {
+		uidOn, uid = 1, int64(*f.Uid)
+	}
 	commOn, comm := 0, ""
 	if f.Comm != "" {
 		commOn, comm = 1, f.Comm
@@ -239,8 +347,42 @@ func statsArgs(f StatsFilter, lo, hi int64) []any {
 		containerOn, container,
 		pidOn, pid,
 		tidOn, tid,
+		ppidOn, ppid,
+		uidOn, uid,
 		commOn, comm,
 		nameOn, name,
+		lo, hi,
+		f.Limit,
+	}
+}
+
+func forkArgs(f ForkFilter, lo, hi int64) []any {
+	containerOn, container := 0, ""
+	if f.Container != "" {
+		containerOn, container = 1, f.Container
+	}
+	parentOn, parent := 0, int64(0)
+	if f.ParentPid != nil {
+		parentOn, parent = 1, int64(*f.ParentPid)
+	}
+	childOn, child := 0, int64(0)
+	if f.ChildPid != nil {
+		childOn, child = 1, int64(*f.ChildPid)
+	}
+	uidOn, uid := 0, int64(0)
+	if f.Uid != nil {
+		uidOn, uid = 1, int64(*f.Uid)
+	}
+	commOn, comm := 0, ""
+	if f.Comm != "" {
+		commOn, comm = 1, f.Comm
+	}
+	return []any{
+		containerOn, container,
+		parentOn, parent,
+		childOn, child,
+		uidOn, uid,
+		commOn, comm,
 		lo, hi,
 		f.Limit,
 	}

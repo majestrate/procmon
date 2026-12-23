@@ -11,12 +11,23 @@
 // container. Docker and lxc.monitor.* are never inserted, so they contribute
 // nothing. Counts live in a per-CPU hash until userspace drains them.
 // The hash key is the payload cgroup, the thread group id (userspace pid),
-// the thread id, the comm captured at entry, and the syscall number.
-// comm stays in the key so a rename does not merge two names into one total.
+// the thread id, the parent thread group id (userspace ppid), the user id,
+// the comm captured at entry, and the syscall number.
+// ppid, uid, and comm stay in the key so a reparent, setuid, or rename does
+// not merge two identities into one total.
 
 #include <linux/bpf.h>
 #include <linux/types.h>
 #include <bpf/bpf_helpers.h>
+#include <bpf/bpf_core_read.h>
+
+/* Minimal CO-RE kernel definition for reading the parent thread group id.
+ * Relocated against the target kernel's BTF at load time so the same object
+ * runs across Debian stable kernels on x86-64 and aarch64. */
+struct task_struct {
+	struct task_struct *real_parent;
+	__s32 tgid;
+} __attribute__((preserve_access_index));
 
 #define TASK_COMM_LEN 16
 /* Level 0 is the cgroup v2 root. 32 covers systemd + nested LXC. */
@@ -34,6 +45,8 @@ struct metric_key {
 	__u64 cgroup_id;
 	__u32 pid;
 	__u32 tid;
+	__u32 ppid;
+	__u32 uid;
 	__u32 syscall_nr;
 	__u32 pad;
 	char comm[TASK_COMM_LEN];
@@ -50,6 +63,8 @@ struct inflight_val {
 	__u64 cgroup_id;
 	__u32 pid;
 	__u32 tid;
+	__u32 ppid;
+	__u32 uid;
 	__u32 syscall_nr;
 	__u32 pad;
 	char comm[TASK_COMM_LEN];
@@ -199,6 +214,13 @@ static __always_inline void bump_metric(struct metric_key *key, __u64 calls,
 	v->total_ns += total_ns;
 }
 
+static __always_inline __u32 current_ppid(void)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	__s32 tgid = BPF_CORE_READ(task, real_parent, tgid);
+	return tgid > 0 ? (__u32)tgid : 0;
+}
+
 static __always_inline void metric_from(const struct inflight_val *inf,
 					 __u64 calls, __u64 errors, __u64 total_ns)
 {
@@ -207,6 +229,8 @@ static __always_inline void metric_from(const struct inflight_val *inf,
 	key.cgroup_id = inf->cgroup_id;
 	key.pid = inf->pid;
 	key.tid = inf->tid;
+	key.ppid = inf->ppid;
+	key.uid = inf->uid;
 	key.syscall_nr = inf->syscall_nr;
 	__builtin_memcpy(key.comm, inf->comm, TASK_COMM_LEN);
 	bump_metric(&key, calls, errors, total_ns);
@@ -233,6 +257,9 @@ int trace_enter(struct sys_enter_ctx *ctx)
 	 * Low half is the thread id. */
 	inf.pid = pid_tgid >> 32;
 	inf.tid = (__u32)pid_tgid;
+	inf.ppid = current_ppid();
+	/* Low half of bpf_get_current_uid_gid is the host (init_user_ns) uid. */
+	inf.uid = (__u32)bpf_get_current_uid_gid();
 	inf.syscall_nr = (__u32)ctx->id;
 	bpf_get_current_comm(inf.comm, sizeof(inf.comm));
 	bpf_map_update_elem(&inflight, &pid_tgid, &inf, BPF_ANY);
@@ -261,6 +288,8 @@ int trace_exit(struct sys_exit_ctx *ctx)
 	copy.cgroup_id = inf->cgroup_id;
 	copy.pid = inf->pid;
 	copy.tid = inf->tid;
+	copy.ppid = inf->ppid;
+	copy.uid = inf->uid;
 	copy.syscall_nr = inf->syscall_nr;
 	__builtin_memcpy(copy.comm, inf->comm, TASK_COMM_LEN);
 	bpf_map_delete_elem(&inflight, &pid_tgid);

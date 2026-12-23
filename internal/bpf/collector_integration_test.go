@@ -158,6 +158,12 @@ func TestLXCPayloadSyscallCounted(t *testing.T) {
 		if m.Pid != uint32(cmd.Process.Pid) {
 			t.Fatalf("getpid pid = %d, want process %d", m.Pid, cmd.Process.Pid)
 		}
+		if m.Ppid != uint32(os.Getpid()) {
+			t.Fatalf("getpid ppid = %d, want parent %d", m.Ppid, os.Getpid())
+		}
+		if m.Uid != uint32(os.Getuid()) {
+			t.Fatalf("getpid uid = %d, want uid %d", m.Uid, os.Getuid())
+		}
 		if m.Tid == uint32(cmd.Process.Pid) {
 			sawMain = true
 		} else {
