@@ -32,8 +32,8 @@ func (s *Server) openAPIDoc() map[string]any {
 		param("child_pid", "query", "child process id (child thread group id)", false),
 		param("uid", "query", "child host user id", false),
 		param("comm", "query", "child process name, at most 16 bytes", false),
-		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on last_seen.", false),
-		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on last_seen.", false),
+		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
+		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
 		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
 	}
 	flushParams := []any{

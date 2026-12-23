@@ -124,8 +124,10 @@ are present, so a new metrics query can name those tables.
 .B forks ,
 and
 .B flushes
-are one statement each.
-Every optional predicate is a flag placeholder and a value placeholder.
+have container-scoped variants where an index leads with
+.B container
+so SQLite searches that index directly instead of scanning across containers.
+Optional non-indexed predicates use a flag placeholder and a value placeholder.
 A flag of 0 disables that predicate, so a process id, thread id, parent
 process id, user id, or timestamp of 0 can still be selected.
 .TP

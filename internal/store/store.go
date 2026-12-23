@@ -144,7 +144,7 @@ func (s *Store) Write(windowStart, windowEnd time.Time, samples []Sample, meta F
 	end := windowEnd.UnixNano()
 	names := make(map[pidCommKey]int64, len(samples))
 	for _, sm := range samples {
-		nameID, err := pidCommID(insertNameStmt, selectNameStmt, names, sm.Pid, sm.Tid, sm.Ppid, sm.Uid, sm.Comm)
+		nameID, err := pidCommID(selectNameStmt, insertNameStmt, names, sm.Pid, sm.Tid, sm.Ppid, sm.Uid, sm.Comm)
 		if err != nil {
 			return err
 		}
@@ -183,11 +183,15 @@ func (s *Store) execRetention(tx *sql.Tx, cutoff int64) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Stmt(deleteStats).Exec(cutoff); err != nil {
+	res, err := tx.Stmt(deleteStats).Exec(cutoff)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Stmt(deleteNames).Exec(); err != nil {
-		return err
+	// Only scan pid_comm for orphans when syscall_stats actually shed rows.
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		if _, err := tx.Stmt(deleteNames).Exec(); err != nil {
+			return err
+		}
 	}
 	_, err = tx.Stmt(deleteFlushes).Exec(cutoff)
 	return err
@@ -203,15 +207,20 @@ type pidCommKey struct {
 
 // pidCommID returns the intersection row for this process id, thread id,
 // parent process id, user id, and name, inserting it when unseen.
-func pidCommID(insert, lookup *sql.Stmt, seen map[pidCommKey]int64, pid, tid, ppid, uid uint32, comm string) (int64, error) {
+// Existing threads hit the covering index via lookup first so steady-state
+// flushes avoid write-path conflict checks on every sample.
+func pidCommID(lookup, insert *sql.Stmt, seen map[pidCommKey]int64, pid, tid, ppid, uid uint32, comm string) (int64, error) {
 	key := pidCommKey{pid: pid, tid: tid, ppid: ppid, uid: uid, comm: comm}
 	if id, ok := seen[key]; ok {
 		return id, nil
 	}
 	var id int64
-	err := insert.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm).Scan(&id)
+	err := lookup.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		err = lookup.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm).Scan(&id)
+		err = insert.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = lookup.QueryRow(int64(pid), int64(tid), int64(ppid), int64(uid), comm).Scan(&id)
+		}
 	}
 	if err != nil {
 		return 0, fmt.Errorf("pid %d tid %d ppid %d uid %d comm %q: %w", pid, tid, ppid, uid, comm, err)

@@ -48,7 +48,10 @@ var writeQueries = []string{
 var readQueries = []string{
 	"flushes",
 	"forks",
+	"forks_by_container",
 	"syscall_stats",
+	"syscall_stats_by_container",
+	"syscall_stats_by_container_syscall",
 	"table_exists",
 }
 

@@ -290,8 +290,8 @@ INSERT INTO syscall_stats (
 	if err := s.db.QueryRow(`SELECT MAX(version_id) FROM goose_db_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 4 {
-		t.Fatalf("goose version = %d, want 4", version)
+	if version != 5 {
+		t.Fatalf("goose version = %d, want 5", version)
 	}
 	var commCol int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('syscall_stats') WHERE name = 'comm'`).Scan(&commCol); err != nil {

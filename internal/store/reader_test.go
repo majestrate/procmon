@@ -302,15 +302,24 @@ func TestReadOnlyProcessForks(t *testing.T) {
 		t.Fatalf("recent forks = %+v, want 200 and 300", recent)
 	}
 
-	// Filter by child_pid and uid.
+	// Filter by container, child_pid, and uid.
 	childPid := uint32(300)
 	uid := uint32(33)
-	one, err := r.Forks(ctx, ForkFilter{ChildPid: &childPid, Uid: &uid, Comm: "helper", Limit: 10})
+	one, err := r.Forks(ctx, ForkFilter{Container: "web", ChildPid: &childPid, Uid: &uid, Comm: "helper", Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(one) != 1 || one[0].ParentPid != 200 || one[0].ParentComm == nil || *one[0].ParentComm != "nginx-worker" {
 		t.Fatalf("child 300 = %+v", one)
+	}
+
+	// Query the process_forks SQL view directly to confirm it matches.
+	var viewCount int
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM process_forks WHERE container = 'web' AND parent_pid = 100`).Scan(&viewCount); err != nil {
+		t.Fatal(err)
+	}
+	if viewCount != 1 {
+		t.Fatalf("process_forks view count = %d, want 1", viewCount)
 	}
 }
 
@@ -383,17 +392,45 @@ func TestWindowRangeUsesIndex(t *testing.T) {
 		[]any{int64(0), int64(9), 10},
 		"SEARCH collector_flushes USING INDEX idx_collector_flushes_window_end")
 	assertSearch(t, r, "sql/read/syscall_stats.sql",
-		[]any{0, "", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
+		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
 		"SEARCH s USING INDEX idx_syscall_stats_window_end")
+	assertSearch(t, r, "sql/read/syscall_stats_by_container.sql",
+		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_container_window")
+	assertSearch(t, r, "sql/read/syscall_stats_by_container_syscall.sql",
+		[]any{"web", "read", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_container")
+	assertSearch(t, r, "sql/read/forks.sql",
+		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_window_end",
+		"SEARCH pm USING COVERING INDEX idx_pid_comm_pid")
+	assertSearch(t, r, "sql/read/forks_by_container.sql",
+		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
+		"SEARCH s USING INDEX idx_syscall_stats_container_window",
+		"SEARCH pm USING COVERING INDEX idx_pid_comm_pid")
+	assertQueryPlan(t, r,
+		`SELECT * FROM process_forks WHERE parent_pid = ?`,
+		[]any{int64(1)},
+		[]string{
+			"SEARCH c USING INDEX idx_pid_comm_ppid",
+			"SEARCH s USING INDEX idx_syscall_stats_pid_comm",
+			"SEARCH pm USING COVERING INDEX idx_pid_comm_pid",
+		},
+		[]string{"USE TEMP B-TREE FOR ORDER BY"})
 }
 
-func assertSearch(t *testing.T, r *Reader, path string, args []any, want string) {
+func assertSearch(t *testing.T, r *Reader, path string, args []any, wants ...string) {
 	t.Helper()
 	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := r.db.Query("EXPLAIN QUERY PLAN "+string(body), args...)
+	assertQueryPlan(t, r, string(body), args, wants, nil)
+}
+
+func assertQueryPlan(t *testing.T, r *Reader, query string, args []any, wants, forbids []string) {
+	t.Helper()
+	rows, err := r.db.Query("EXPLAIN QUERY PLAN "+query, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,8 +448,16 @@ func assertSearch(t *testing.T, r *Reader, path string, args []any, want string)
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(plan.String(), want) {
-		t.Fatalf("%s plan:\n%s\nwant %s", path, plan.String(), want)
+	got := plan.String()
+	for _, want := range wants {
+		if !strings.Contains(got, want) {
+			t.Fatalf("plan:\n%s\nwant %s", got, want)
+		}
+	}
+	for _, forbid := range forbids {
+		if strings.Contains(got, forbid) {
+			t.Fatalf("plan:\n%s\nforbids %s", got, forbid)
+		}
 	}
 }
 

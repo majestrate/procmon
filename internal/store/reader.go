@@ -151,11 +151,12 @@ func (r *Reader) SyscallStats(ctx context.Context, f StatsFilter) ([]SyscallStat
 	if !ok {
 		return []SyscallStat{}, nil
 	}
-	stmt, err := r.stmts.Get("syscall_stats")
+	queryName, args := statsQuery(f, lo, hi)
+	stmt, err := r.stmts.Get(queryName)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := stmt.QueryContext(ctx, statsArgs(f, lo, hi)...)
+	rows, err := stmt.QueryContext(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +195,8 @@ func (r *Reader) SyscallStats(ctx context.Context, f StatsFilter) ([]SyscallStat
 	return out, rows.Err()
 }
 
-// Forks returns process_forks rows with last_seen in [Since, Until).
+// Forks returns parent-to-child process relationships for windows with
+// window_end in [Since, Until).
 func (r *Reader) Forks(ctx context.Context, f ForkFilter) ([]ProcessFork, error) {
 	if f.Limit < 1 {
 		return nil, fmt.Errorf("limit must be positive")
@@ -203,11 +205,12 @@ func (r *Reader) Forks(ctx context.Context, f ForkFilter) ([]ProcessFork, error)
 	if !ok {
 		return []ProcessFork{}, nil
 	}
-	stmt, err := r.stmts.Get("forks")
+	queryName, args := forkQuery(f, lo, hi)
+	stmt, err := r.stmts.Get(queryName)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := stmt.QueryContext(ctx, forkArgs(f, lo, hi)...)
+	rows, err := stmt.QueryContext(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -311,14 +314,11 @@ func windowBounds(since, until time.Time) (lo, hi int64, ok bool) {
 	return lo, hi, true
 }
 
-// statsArgs is the flag and value for each optional equality, the inclusive
-// window_end bounds, and the limit. A flag of 0 leaves that predicate unset,
-// including when pid, tid, ppid, or uid is 0.
-func statsArgs(f StatsFilter, lo, hi int64) []any {
-	containerOn, container := 0, ""
-	if f.Container != "" {
-		containerOn, container = 1, f.Container
-	}
+// statsQuery selects the prepared statement whose leading index matches the
+// active filter predicates, and returns its bound arguments.
+// A flag of 0 leaves an optional predicate unset, including when pid, tid,
+// ppid, or uid is 0.
+func statsQuery(f StatsFilter, lo, hi int64) (string, []any) {
 	pidOn, pid := 0, int64(0)
 	if f.Pid != nil {
 		pidOn, pid = 1, int64(*f.Pid)
@@ -339,12 +339,36 @@ func statsArgs(f StatsFilter, lo, hi int64) []any {
 	if f.Comm != "" {
 		commOn, comm = 1, f.Comm
 	}
+	if f.Container != "" && f.SyscallName != "" {
+		return "syscall_stats_by_container_syscall", []any{
+			f.Container,
+			f.SyscallName,
+			pidOn, pid,
+			tidOn, tid,
+			ppidOn, ppid,
+			uidOn, uid,
+			commOn, comm,
+			lo, hi,
+			f.Limit,
+		}
+	}
+	if f.Container != "" {
+		return "syscall_stats_by_container", []any{
+			f.Container,
+			pidOn, pid,
+			tidOn, tid,
+			ppidOn, ppid,
+			uidOn, uid,
+			commOn, comm,
+			lo, hi,
+			f.Limit,
+		}
+	}
 	nameOn, name := 0, ""
 	if f.SyscallName != "" {
 		nameOn, name = 1, f.SyscallName
 	}
-	return []any{
-		containerOn, container,
+	return "syscall_stats", []any{
 		pidOn, pid,
 		tidOn, tid,
 		ppidOn, ppid,
@@ -356,11 +380,7 @@ func statsArgs(f StatsFilter, lo, hi int64) []any {
 	}
 }
 
-func forkArgs(f ForkFilter, lo, hi int64) []any {
-	containerOn, container := 0, ""
-	if f.Container != "" {
-		containerOn, container = 1, f.Container
-	}
+func forkQuery(f ForkFilter, lo, hi int64) (string, []any) {
 	parentOn, parent := 0, int64(0)
 	if f.ParentPid != nil {
 		parentOn, parent = 1, int64(*f.ParentPid)
@@ -377,8 +397,18 @@ func forkArgs(f ForkFilter, lo, hi int64) []any {
 	if f.Comm != "" {
 		commOn, comm = 1, f.Comm
 	}
-	return []any{
-		containerOn, container,
+	if f.Container != "" {
+		return "forks_by_container", []any{
+			f.Container,
+			parentOn, parent,
+			childOn, child,
+			uidOn, uid,
+			commOn, comm,
+			lo, hi,
+			f.Limit,
+		}
+	}
+	return "forks", []any{
 		parentOn, parent,
 		childOn, child,
 		uidOn, uid,
