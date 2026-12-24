@@ -2,7 +2,7 @@
 # merge. Unit tests run first. Other branches do not build a package.
 # A tag push is handled by deb.yml. The version is the release version
 # from internal/version/version.go plus -dev.g and the git hash, so it
-# sorts before the release package.
+# sorts before the release package. The Debian revision is GITHUB_RUN_NUMBER.
 
 name: Branch package
 
@@ -35,4 +35,4 @@ jobs:
           exit 1
         fi
         hash=$(git rev-parse --short=12 HEAD)
-        make build VERSION="${base}-dev.g${hash}"
+        make build VERSION="${base}-dev.g${hash}" RELEASE="$GITHUB_RUN_NUMBER"

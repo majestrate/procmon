@@ -14,6 +14,7 @@
     - note: "Record container-relative cgroup paths (systemd slices/units, filterable via cgroup_path) and best-effort container_uid/username metadata from /proc/<pid>/uid_map and /proc/<pid>/root/etc/passwd."
     - note: "Optimize SQLite indexes, fork and container-scoped queries, and write path."
     - note: "Validate eBPF support and tracepoint attach on daemon startup and fail fast if unavailable."
+    - note: "Make the Debian revision settable at build time, bump it from .release via make bump, and set CI RELEASE from the GitHub run number or tag attempt."
 - semver: "0.4.2-1"
   date: "2026-12-07T23:53:37Z"
   packager: "Jeff Becker <jeff@lokinet.io>"

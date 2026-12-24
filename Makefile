@@ -7,7 +7,10 @@
 # go run ./cmd/build builds the binaries, renders the man pages, and
 # writes the Debian package.
 # VERSION, when set, replaces internal/version.Version for that build.
-# CI dev packages use <version>-dev.g<git hash>.
+# RELEASE, when set, replaces cmd/build's Release (Debian revision) for that build.
+# Otherwise the revision is read from .release. make bump builds, then increments it.
+# CI dev packages set RELEASE from GITHUB_RUN_NUMBER and use <version>-dev.g<git hash>.
+# Tag builds set RELEASE from GITHUB_RUN_ATTEMPT.
 
 GOOS := linux
 GOARCH ?= $(shell go env GOARCH)
@@ -24,21 +27,35 @@ MAN7DIR ?= $(PREFIX)/share/man/man7
 SYSCONFDIR ?= /etc
 TMPFILESDIR ?= $(PREFIX)/lib/tmpfiles.d
 
-.PHONY: all generate build test install deb clean
+.PHONY: all generate build bump test install deb clean
 
 all: build
 
 generate:
 	go generate ./internal/bpf/
 
-build: generate
-ifdef VERSION
-	go run -ldflags "-X github.com/majestrate/procmon/internal/version.Version=$(VERSION)" ./cmd/build
-else
-	go run ./cmd/build
+RELEASE_OVERRIDE := $(RELEASE)
+ifndef RELEASE
+RELEASE := $(shell ./packaging/debian-release.sh)
+ifneq ($(.SHELLSTATUS),0)
+$(error invalid Debian release in .release)
+endif
 endif
 
-deb: build
+BUILD_LDFLAGS := -X main.Release=$(RELEASE)
+ifdef VERSION
+BUILD_LDFLAGS := -X github.com/majestrate/procmon/internal/version.Version=$(VERSION) $(BUILD_LDFLAGS)
+endif
+
+build: generate
+	go run -ldflags "$(BUILD_LDFLAGS)" ./cmd/build
+
+bump: build
+ifeq ($(RELEASE_OVERRIDE),)
+	./packaging/debian-release.sh bump
+endif
+
+deb: bump
 
 test: generate
 	go test ./...

@@ -28,7 +28,7 @@ func TestDevVersionSortsBeforeRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Version != prev || info.Prerelease != "dev.g0123456789ab" || info.Release != release {
+	if info.Version != prev || info.Prerelease != "dev.g0123456789ab" || info.Release != Release {
 		t.Fatalf("packaged version = %s prerelease %s release %s", info.Version, info.Prerelease, info.Release)
 	}
 	target, err := currentTarget()
@@ -44,7 +44,7 @@ func TestDevVersionSortsBeforeRelease(t *testing.T) {
 		t.Fatalf("unsupported architecture %s", runtime.GOARCH)
 	}
 	name := deb.Default.ConventionalFileName(info)
-	want := "procmon_" + prev + "~dev.g0123456789ab-" + release + "_" + info.Arch + ".deb"
+	want := "procmon_" + prev + "~dev.g0123456789ab-" + Release + "_" + info.Arch + ".deb"
 	if name != want {
 		t.Fatalf("deb name %s, want %s", name, want)
 	}
@@ -55,9 +55,30 @@ func TestDebianVersionKeepsRevisionSeparate(t *testing.T) {
 		t.Fatalf("version %q includes a Debian revision", version.Version)
 	}
 	got := debianVersion()
-	want := version.Version + "-" + release
+	want := version.Version + "-" + Release
 	if got != want {
 		t.Fatalf("debian version %q, want %q", got, want)
+	}
+}
+
+func TestReleaseOverride(t *testing.T) {
+	prev := Release
+	Release = "2"
+	t.Cleanup(func() { Release = prev })
+
+	if got, want := debianVersion(), version.Version+"-2"; got != want {
+		t.Fatalf("debian version %q, want %q", got, want)
+	}
+	info, err := packageInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Release != "2" {
+		t.Fatalf("package release %q, want %q", info.Release, "2")
+	}
+	want := "procmon_" + version.Version + "-2_" + info.Arch + ".deb"
+	if name := deb.Default.ConventionalFileName(info); name != want {
+		t.Fatalf("deb name %s, want %s", name, want)
 	}
 }
 

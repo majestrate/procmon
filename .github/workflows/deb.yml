@@ -2,7 +2,7 @@
 # that tag's GitHub release. Unit tests run first. The package version
 # is the default in internal/version/version.go. A push to dev uses
 # dev.yml, which injects a dev version and the git hash. Other branches
-# do not build a package.
+# do not build a package. Tag builds set RELEASE from GITHUB_RUN_ATTEMPT.
 
 name: Debian package
 
@@ -23,6 +23,6 @@ jobs:
     needs: unit-tests
     uses: ./.github/workflows/setup.yml
     with:
-      run: make build
+      run: make build RELEASE="$GITHUB_RUN_ATTEMPT"
       artifact: deb
       release: true

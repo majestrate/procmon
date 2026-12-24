@@ -21,9 +21,10 @@ import (
 	"github.com/majestrate/procmon/internal/version"
 )
 
-// release is the Debian revision. A hyphen in nfpm's version is a semver
-// prerelease, so the revision stays in this field.
-const release = "1"
+// Release is the Debian revision. A hyphen in nfpm's version is a semver
+// prerelease, so the revision stays in this field. Replace it for one
+// build with -ldflags "-X main.Release=<revision>".
+var Release = "1"
 
 var packageMTime = time.Now()
 
@@ -195,7 +196,7 @@ func ensureBPFObject() error {
 }
 
 func debianVersion() string {
-	return version.Version + "-" + release
+	return version.Version + "-" + Release
 }
 
 func packageInfo() (*nfpm.Info, error) {
@@ -208,7 +209,7 @@ func packageInfo() (*nfpm.Info, error) {
 		Arch:        target.debArch,
 		Platform:    "linux",
 		Version:     version.Version,
-		Release:     release,
+		Release:     Release,
 		Section:     "admin",
 		Priority:    "optional",
 		Maintainer:  "Jeff Becker <jeff@llarp.net>",
