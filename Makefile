@@ -9,7 +9,7 @@
 # VERSION, when set, replaces internal/version.Version for that build.
 # RELEASE, when set, replaces cmd/build's Release (Debian revision) for that build.
 # Otherwise the revision is read from .release. make bump builds, then increments it.
-# CI dev packages set RELEASE from GITHUB_RUN_NUMBER and use <version>-dev.g<git hash>.
+# CI branch packages set RELEASE from GITHUB_RUN_NUMBER and use <version>-<branch>.g<git hash>.
 # Tag builds set RELEASE from GITHUB_RUN_ATTEMPT.
 
 GOOS := linux

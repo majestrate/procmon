@@ -1,8 +1,9 @@
 # Build a dev Debian package when commits land on dev, including a
 # merge. Unit tests run first. Other branches do not build a package.
 # A tag push is handled by deb.yml. The version is the release version
-# from internal/version/version.go plus -dev.g and the git hash, so it
-# sorts before the release package. The Debian revision is GITHUB_RUN_NUMBER.
+# from internal/version/version.go plus the current branch name, .g, and
+# the git hash, so it sorts before the release package. The Debian
+# revision is GITHUB_RUN_NUMBER.
 
 name: Branch package
 
@@ -35,4 +36,9 @@ jobs:
           exit 1
         fi
         hash=$(git rev-parse --short=12 HEAD)
-        make build VERSION="${base}-dev.g${hash}" RELEASE="$GITHUB_RUN_NUMBER"
+        branch=${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD)}
+        if [ -z "$branch" ] || [ "$branch" = HEAD ]; then
+          echo "could not determine the current branch name" >&2
+          exit 1
+        fi
+        make build VERSION="${base}-${branch}.g${hash}" RELEASE="$GITHUB_RUN_NUMBER"
