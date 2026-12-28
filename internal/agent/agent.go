@@ -30,6 +30,8 @@ type Collector interface {
 	CounterDelta() (bpf.Counters, error)
 }
 
+const defaultUserRetryInterval = 5 * time.Minute
+
 // Agent ties cgroup discovery, the BPF collector, and SQLite together.
 type Agent struct {
 	Collector Collector
@@ -45,6 +47,8 @@ type Agent struct {
 	subcgroups     map[uint64]map[uint64]string
 	users          map[uint64]*lxc.ContainerUsers
 	persistedUsers map[containerUIDKey]bool
+	userRefreshAt  map[uint64]time.Time
+	userRetryEvery time.Duration
 
 	pending       []batch
 	dbPath        string
@@ -279,6 +283,7 @@ func (a *Agent) reconcile(now time.Time) error {
 		}
 		delete(a.subcgroups, id)
 		delete(a.users, id)
+		delete(a.userRefreshAt, id)
 		a.prunePersistedForCgroup(id)
 	}
 	for _, id := range added {
@@ -405,6 +410,7 @@ func (a *Agent) refreshContainerMetadata(c lxc.Container, now time.Time) {
 	if a.users == nil {
 		a.users = make(map[uint64]*lxc.ContainerUsers)
 	}
+	a.recordUserRefresh(c.ID, now)
 	if existing := a.users[c.ID]; existing != nil && cu.PasswdErr != nil && len(existing.ByHostUID) > 0 {
 		existing.Map = cu.Map
 		return
@@ -457,7 +463,7 @@ func (a *Agent) toSamples(metrics []bpf.Metric, now time.Time) []store.Sample {
 
 		cgPath := a.resolveCgroupPath(c, known, m.CgroupID, m.LeafCgroupID, refreshedCgroups)
 		if known {
-			if u, key, ok := a.resolveUserForFlush(c, m.Uid, refreshedUsers, queuedUsers); ok {
+			if u, key, ok := a.resolveUserForFlush(c, m.Uid, now, refreshedUsers, queuedUsers); ok {
 				newUsers = append(newUsers, u)
 				newUserKeys = append(newUserKeys, key)
 			}
@@ -523,7 +529,21 @@ func (a *Agent) resolveCgroupPath(c lxc.Container, known bool, cgroupID, leafID 
 	return ""
 }
 
-func (a *Agent) resolveUserForFlush(c lxc.Container, hostUID uint32, refreshed map[uint64]bool, queued map[containerUIDKey]struct{}) (store.ContainerUser, containerUIDKey, bool) {
+func (a *Agent) recordUserRefresh(cgroupID uint64, now time.Time) {
+	if a.userRefreshAt == nil {
+		a.userRefreshAt = make(map[uint64]time.Time)
+	}
+	a.userRefreshAt[cgroupID] = now
+}
+
+func (a *Agent) userRetryInterval() time.Duration {
+	if a.userRetryEvery > 0 {
+		return a.userRetryEvery
+	}
+	return defaultUserRetryInterval
+}
+
+func (a *Agent) resolveUserForFlush(c lxc.Container, hostUID uint32, now time.Time, refreshed map[uint64]bool, queued map[containerUIDKey]struct{}) (store.ContainerUser, containerUIDKey, bool) {
 	key := containerUIDKey{cgroupID: c.ID, container: c.Name, uid: hostUID}
 	hasPersistedName, alreadyPersisted := a.persistedUsers[key]
 	if alreadyPersisted && hasPersistedName {
@@ -537,8 +557,15 @@ func (a *Agent) resolveUserForFlush(c lxc.Container, hostUID uint32, refreshed m
 	if cu != nil {
 		_, hasNamed = cu.ByHostUID[hostUID]
 	}
-	if !hasNamed && !refreshed[c.ID] {
+	shouldRefresh := !hasNamed && !refreshed[c.ID]
+	if shouldRefresh && cu != nil && alreadyPersisted {
+		if last, ok := a.userRefreshAt[c.ID]; ok && now.Sub(last) < a.userRetryInterval() {
+			shouldRefresh = false
+		}
+	}
+	if shouldRefresh {
 		refreshed[c.ID] = true
+		a.recordUserRefresh(c.ID, now)
 		if fresh, err := lxc.ResolveUsers(c.Path, a.Discover.Prefix, a.ProcRoot); err == nil {
 			if a.users == nil {
 				a.users = make(map[uint64]*lxc.ContainerUsers)

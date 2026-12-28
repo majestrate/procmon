@@ -136,16 +136,23 @@ func TestPersistedUsersRetryPasswdPruneAndPreserveCache(t *testing.T) {
 		t.Fatal("expected nameless persistedUsers entry to remain retryable")
 	}
 
-	// Adding the user later resolves and updates container_users.
+	// Adding the user later does not rescan /proc within the retry cooldown.
 	if err := os.WriteFile(passwdPath, []byte("root:x:0:0::/root:/bin/sh\nbob:x:1001:1001::/home/bob:/bin/sh\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	a.toSamples([]bpf.Metric{{CgroupID: cgIno, LeafCgroupID: cgIno, Pid: 555, Tid: 555, Ppid: 1, Uid: 101001, Comm: "app", Calls: 1}}, now.Add(time.Second))
-	if !a.persistedUsers[containerUIDKey{cgroupID: cgIno, container: "web", uid: 101001}] {
-		t.Fatal("expected bob to be marked persisted with username")
+	if a.persistedUsers[containerUIDKey{cgroupID: cgIno, container: "web", uid: 101001}] {
+		t.Fatal("expected nameless UID retry to stay throttled within cooldown")
 	}
-	samples := a.toSamples([]bpf.Metric{{CgroupID: cgIno, LeafCgroupID: cgIno, Pid: 555, Tid: 555, Ppid: 1, Uid: 101001, Comm: "app", Calls: 1}}, now.Add(2*time.Second))
-	if err := db.Write(now, now.Add(2*time.Second), samples, store.FlushMeta{ContainerCount: 1}); err != nil {
+
+	// Once the cooldown elapses, bob is resolved and updates container_users.
+	afterCooldown := now.Add(defaultUserRetryInterval)
+	a.toSamples([]bpf.Metric{{CgroupID: cgIno, LeafCgroupID: cgIno, Pid: 555, Tid: 555, Ppid: 1, Uid: 101001, Comm: "app", Calls: 1}}, afterCooldown)
+	if !a.persistedUsers[containerUIDKey{cgroupID: cgIno, container: "web", uid: 101001}] {
+		t.Fatal("expected bob to be marked persisted with username after cooldown")
+	}
+	samples := a.toSamples([]bpf.Metric{{CgroupID: cgIno, LeafCgroupID: cgIno, Pid: 555, Tid: 555, Ppid: 1, Uid: 101001, Comm: "app", Calls: 1}}, afterCooldown.Add(time.Second))
+	if err := db.Write(now, afterCooldown.Add(time.Second), samples, store.FlushMeta{ContainerCount: 1}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,7 +160,7 @@ func TestPersistedUsersRetryPasswdPruneAndPreserveCache(t *testing.T) {
 	if err := os.Remove(passwdPath); err != nil {
 		t.Fatal(err)
 	}
-	a.toSamples([]bpf.Metric{{CgroupID: cgIno, LeafCgroupID: cgIno, Pid: 555, Tid: 555, Ppid: 1, Uid: 102002, Comm: "app", Calls: 1}}, now.Add(3*time.Second))
+	a.toSamples([]bpf.Metric{{CgroupID: cgIno, LeafCgroupID: cgIno, Pid: 555, Tid: 555, Ppid: 1, Uid: 102002, Comm: "app", Calls: 1}}, afterCooldown.Add(2*time.Second))
 	if a.users[cgIno] == nil || a.users[cgIno].ByHostUID[101001].Username != "bob" {
 		t.Fatalf("cached bob wiped after transient passwd error: %+v", a.users[cgIno])
 	}
