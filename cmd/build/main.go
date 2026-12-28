@@ -48,7 +48,7 @@ const changelogTemplate = "packaging/changelog.yaml.tmpl"
 
 // buildTarget is the machine this process is compiling for.
 // debArch is the Debian package architecture. machine is the name used
-// in prose: x86-64 or aarch64. Go and Debian call the aarch64 machine arm64.
+// in prose: x86-64, aarch64, or riscv64. Go and Debian call the aarch64 machine arm64.
 type buildTarget struct {
 	goarch  string
 	debArch string
@@ -74,6 +74,13 @@ func targetFor(goarch string) (buildTarget, error) {
 			goarch:  "arm64",
 			debArch: "arm64",
 			machine: "aarch64",
+			bpf:     "internal/bpf/monitor_bpfel.o",
+		}, nil
+	case "riscv64":
+		return buildTarget{
+			goarch:  "riscv64",
+			debArch: "riscv64",
+			machine: "riscv64",
 			bpf:     "internal/bpf/monitor_bpfel.o",
 		}, nil
 	default:

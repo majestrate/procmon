@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && (amd64 || arm64 || riscv64)
 
 package api
 
@@ -517,8 +517,11 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantMachine := "x86_64"
-	if runtime.GOARCH == "arm64" {
+	switch runtime.GOARCH {
+	case "arm64":
 		wantMachine = "aarch64"
+	case "riscv64":
+		wantMachine = "riscv64"
 	}
 	if host.Machine != wantMachine || host.GoArch != runtime.GOARCH {
 		t.Fatalf("arch = %+v, want machine %s goarch %s", host, wantMachine, runtime.GOARCH)
@@ -529,7 +532,7 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 // the getpid number, and one number that ABI leaves unassigned.
 func hostSyscallChecks() (first string, getpid, gap uint32) {
 	switch runtime.GOARCH {
-	case "arm64":
+	case "arm64", "riscv64":
 		return "io_setup", 172, 295
 	default:
 		return "read", 39, 337

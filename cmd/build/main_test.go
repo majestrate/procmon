@@ -41,7 +41,7 @@ func TestDevVersionSortsBeforeRelease(t *testing.T) {
 		t.Fatalf("arch %s description %q, want %s and %s", info.Arch, info.Description, target.debArch, target.machine)
 	}
 	switch runtime.GOARCH {
-	case "amd64", "arm64":
+	case "amd64", "arm64", "riscv64":
 	default:
 		t.Fatalf("unsupported architecture %s", runtime.GOARCH)
 	}
@@ -216,6 +216,10 @@ func TestTargetForAndToolchainEnv(t *testing.T) {
 	arm, err := targetFor("arm64")
 	if err != nil || arm.debArch != "arm64" || arm.machine != "aarch64" {
 		t.Fatalf("targetFor(arm64) = %+v, %v", arm, err)
+	}
+	rv, err := targetFor("riscv64")
+	if err != nil || rv.debArch != "riscv64" || rv.machine != "riscv64" || rv.bpf != "internal/bpf/monitor_bpfel.o" {
+		t.Fatalf("targetFor(riscv64) = %+v, %v", rv, err)
 	}
 	if _, err := targetFor("ppc64le"); err == nil {
 		t.Fatal("targetFor(ppc64le) succeeded")

@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && (amd64 || arm64 || riscv64)
 
 // Package api serves procmon SQLite stats over HTTP on a unix socket.
 // TLS is left to the proxy in front of that socket. This process is the

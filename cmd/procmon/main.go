@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && (amd64 || arm64 || riscv64)
 
 // procmon monitors system calls from processes inside LXC containers for
 // audit purposes and periodically writes the totals to SQLite.

@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && (amd64 || arm64 || riscv64)
 
 package api
 
@@ -302,8 +302,8 @@ func (s *Server) openAPIDoc() map[string]any {
 				"HostArch": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"machine": map[string]any{"type": "string", "description": "kernel name of this process, x86_64 or aarch64"},
-						"goarch":  map[string]any{"type": "string", "description": "Go and Debian name of that machine, amd64 or arm64"},
+						"machine": map[string]any{"type": "string", "description": "kernel name of this process, x86_64, aarch64, or riscv64"},
+						"goarch":  map[string]any{"type": "string", "description": "Go and Debian name of that machine, amd64, arm64, or riscv64"},
 					},
 					"required": []string{"machine", "goarch"},
 				},

@@ -1,7 +1,8 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && (amd64 || arm64 || riscv64)
 
 // Package syscalls names Linux syscall numbers for the host ABI.
 // amd64 uses the x86-64 table. arm64 uses the aarch64 table.
+// riscv64 uses the riscv64 table.
 package syscalls
 
 import "strconv"

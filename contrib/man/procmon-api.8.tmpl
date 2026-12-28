@@ -200,7 +200,7 @@ Requires the bearer token.
 .TP
 .B GET /procmon/v1/syscalls
 Syscall numbers and names assigned by the ABI of this process,
-x86-64 or aarch64.
+x86-64, aarch64, or riscv64.
 Numbers the ABI never assigned are omitted.
 Requires the bearer token.
 .TP
@@ -208,15 +208,17 @@ Requires the bearer token.
 Architecture of this process.
 .B machine
 is
-.B x86_64
-or
+.BR x86_64 ,
 .BR aarch64 ,
+or
+.BR riscv64 ,
 and
 .B goarch
 is
-.B amd64
+.BR amd64 ,
+.BR arm64 ,
 or
-.BR arm64 .
+.BR riscv64 .
 Requires the bearer token.
 .PP
 .B since

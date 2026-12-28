@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && (amd64 || arm64 || riscv64)
 
 package arch
 
@@ -24,6 +24,10 @@ func TestCurrent(t *testing.T) {
 		if got.Machine != "aarch64" {
 			t.Fatalf("machine = %s", got.Machine)
 		}
+	case "riscv64":
+		if got.Machine != "riscv64" {
+			t.Fatalf("machine = %s", got.Machine)
+		}
 	default:
 		t.Fatalf("goarch = %s", got.GoArch)
 	}
@@ -38,7 +42,11 @@ func TestForArch(t *testing.T) {
 	if err != nil || arm.Machine != "aarch64" || arm.GoArch != "arm64" {
 		t.Fatalf("forArch(arm64) = %+v, %v", arm, err)
 	}
-	if _, err := forArch("riscv64"); err == nil {
-		t.Fatal("forArch(riscv64) unexpectedly succeeded")
+	rv, err := forArch("riscv64")
+	if err != nil || rv.Machine != "riscv64" || rv.GoArch != "riscv64" {
+		t.Fatalf("forArch(riscv64) = %+v, %v", rv, err)
+	}
+	if _, err := forArch("ppc64le"); err == nil {
+		t.Fatal("forArch(ppc64le) unexpectedly succeeded")
 	}
 }
