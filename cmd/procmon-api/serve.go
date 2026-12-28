@@ -76,6 +76,12 @@ func (s *swapHandler) current() http.Handler {
 }
 
 func serve(cfg api.Settings, configPath string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
 	st, err := newState(cfg)
 	if err != nil {
 		return err
@@ -87,12 +93,6 @@ func serve(cfg api.Settings, configPath string) error {
 		"clients_db", cfg.ClientsDB,
 		"base_url", cfg.BaseURL,
 	)
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
 
 	st.errCh = make(chan error, 1)
 	st.serveListener(st.ln)
