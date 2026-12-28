@@ -109,6 +109,7 @@ func serve(cfg api.Settings, configPath string) error {
 		case <-hup:
 			st.reload(configPath)
 		case err := <-st.errCh:
+			oauth.StopArgonCache()
 			if errors.Is(err, http.ErrServerClosed) {
 				return nil
 			}
@@ -214,8 +215,6 @@ func (st *serverState) reload(path string) {
 func (st *serverState) apply(next api.Settings) error {
 	var openedDB *store.Reader
 	var openedClients *oauth.Clients
-	key := st.key
-	secret := st.secret
 	discard := func() {
 		if openedClients != nil {
 			openedClients.Close()
@@ -239,21 +238,15 @@ func (st *serverState) apply(next api.Settings) error {
 		}
 		openedClients = clients
 	}
-	if next.SigningKey != st.cfg.SigningKey {
-		loaded, _, err := oauth.LoadOrCreateKey(next.SigningKey)
-		if err != nil {
-			discard()
-			return err
-		}
-		key = loaded
+	key, _, err := oauth.LoadOrCreateKey(next.SigningKey)
+	if err != nil {
+		discard()
+		return err
 	}
-	if next.APISecret != st.cfg.APISecret {
-		loaded, _, err := api.LoadOrCreateSecret(next.APISecret)
-		if err != nil {
-			discard()
-			return err
-		}
-		secret = loaded
+	secret, _, err := api.LoadOrCreateSecret(next.APISecret)
+	if err != nil {
+		discard()
+		return err
 	}
 	db := st.db
 	if openedDB != nil {
@@ -361,25 +354,28 @@ func listen(cfg api.Settings) (net.Listener, error) {
 }
 
 // restageSocket applies mode and group changes to the socket already in use.
-// A failure restores the previous mode and group.
+// When changing group, narrow permissions to owner-only first so the previous
+// group never briefly observes widened permissions. A failure restores the
+// previous mode.
 func restageSocket(prev, next api.Settings) error {
 	if next.ListenMode == prev.ListenMode && next.ListenGroup == prev.ListenGroup {
 		return nil
 	}
-	if next.ListenMode != prev.ListenMode {
-		if err := os.Chmod(next.Listen, next.ListenMode); err != nil {
-			return err
-		}
-	}
 	if next.ListenGroup != prev.ListenGroup {
+		if prev.ListenMode&0o077 != 0 {
+			if err := os.Chmod(next.Listen, 0o600); err != nil {
+				return err
+			}
+		}
 		if err := setSocketGroup(next.Listen, next.ListenGroup); err != nil {
-			if next.ListenMode != prev.ListenMode {
+			if prev.ListenMode&0o077 != 0 {
 				_ = os.Chmod(next.Listen, prev.ListenMode)
 			}
 			return err
 		}
+		return os.Chmod(next.Listen, next.ListenMode)
 	}
-	return nil
+	return os.Chmod(next.Listen, next.ListenMode)
 }
 
 func setSocketGroup(path, group string) error {

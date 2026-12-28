@@ -3,11 +3,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -361,5 +364,44 @@ func TestReloadSuccessSocketSwapKeySwapAndErrors(t *testing.T) {
 	missingSock.ListenMode = 0o600
 	if err := restageSocket(st.cfg, missingSock); err == nil {
 		t.Fatal("restageSocket accepted missing socket")
+	}
+}
+
+func TestReloadRotatesKeyAndSecretInPlaceAndRestagesGroup(t *testing.T) {
+	st := testState(t)
+	oldKeyN := st.key.N
+	oldSecret := append([]byte(nil), st.secret...)
+
+	// Replace signing key and api secret in place at the exact same paths.
+	if err := os.Remove(st.cfg.SigningKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(st.cfg.APISecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.apply(st.cfg); err != nil {
+		t.Fatalf("in-place reload failed: %v", err)
+	}
+	if st.key.N.Cmp(oldKeyN) == 0 {
+		t.Fatal("in-place signing key rotation did not load new key")
+	}
+	if bytes.Equal(st.secret, oldSecret) {
+		t.Fatal("in-place api secret rotation did not load new secret")
+	}
+
+	// Restage changing both mode and group succeeds cleanly.
+	grp, err := user.LookupGroupId(strconv.Itoa(os.Getegid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := st.cfg
+	next.ListenMode = 0o600
+	next.ListenGroup = grp.Name
+	if err := st.apply(next); err != nil {
+		t.Fatalf("restage mode+group failed: %v", err)
+	}
+	fi, err := os.Stat(next.Listen)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("restaged mode = %v, err = %v", fi.Mode().Perm(), err)
 	}
 }
