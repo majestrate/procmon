@@ -91,12 +91,10 @@ The daemon is
 The API is
 .BR cmd/procmon-api .
 The eBPF program is
-.BR internal/bpf/monitor.c .
+.BR internal/bpf/monitor.bpf.c .
 .B make generate
 rebuilds it as
-.B internal/bpf/monitor_x86_bpfel.o
-and
-.BR internal/bpf/monitor_arm64_bpfel.o .
+.BR internal/bpf/monitor_bpfel.o .
 Schema migrations are goose SQL in
 .B internal/store/migrations
 and run only from

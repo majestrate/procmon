@@ -67,14 +67,14 @@ func targetFor(goarch string) (buildTarget, error) {
 			goarch:  "amd64",
 			debArch: "amd64",
 			machine: "x86-64",
-			bpf:     "internal/bpf/monitor_x86_bpfel.o",
+			bpf:     "internal/bpf/monitor_bpfel.o",
 		}, nil
 	case "arm64":
 		return buildTarget{
 			goarch:  "arm64",
 			debArch: "arm64",
 			machine: "aarch64",
-			bpf:     "internal/bpf/monitor_arm64_bpfel.o",
+			bpf:     "internal/bpf/monitor_bpfel.o",
 		}, nil
 	default:
 		return buildTarget{}, fmt.Errorf("unsupported architecture %s", goarch)

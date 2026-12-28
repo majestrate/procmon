@@ -3,7 +3,7 @@
 # Go and Debian call the aarch64 machine arm64. The package architecture follows
 # this machine. CI builds once on an x86_64 runner and once on an aarch64 runner.
 #
-# make generate builds both eBPF objects.
+# make generate builds the shared little-endian eBPF object (monitor_bpfel.o).
 # go run ./cmd/build builds the binaries, renders the man pages, and
 # writes the Debian package.
 # VERSION, when set, replaces internal/version.Version for that build.
@@ -61,7 +61,7 @@ test: generate
 	go test ./...
 
 clean:
-	rm -fv internal/bpf/monitor_x86_bpfel.o internal/bpf/monitor_arm64_bpfel.o
+	rm -fv internal/bpf/monitor_bpfel.o
 	go clean ./...
 
 install: build
