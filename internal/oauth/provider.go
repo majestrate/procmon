@@ -414,12 +414,20 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 // LoadOrCreateKey reads a PEM RSA key or writes a new 2048-bit key at path.
+// Pre-existing key files with group or world permission bits are tightened.
 func LoadOrCreateKey(path string) (*rsa.PrivateKey, bool, error) {
 	b, err := os.ReadFile(path)
 	if err == nil {
 		key, err := parseKey(b)
 		if err != nil {
 			return nil, false, fmt.Errorf("%s: %w", path, err)
+		}
+		if fi, statErr := os.Stat(path); statErr == nil {
+			if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+				if err := os.Chmod(path, perm&0o600); err != nil {
+					return nil, false, err
+				}
+			}
 		}
 		return key, false, nil
 	}

@@ -28,9 +28,15 @@ func TestClientCredentialsAndExpiry(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("create key: created=%v err=%v", created, err)
 	}
+	if err := os.Chmod(dir+"/oauth-signing.pem", 0o644); err != nil {
+		t.Fatal(err)
+	}
 	again, created, err := LoadOrCreateKey(dir + "/oauth-signing.pem")
 	if err != nil || created || again.N.Cmp(key.N) != 0 {
 		t.Fatalf("reload key: created=%v err=%v", created, err)
+	}
+	if fi, err := os.Stat(dir + "/oauth-signing.pem"); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("reloaded permissive key mode = %v, err = %v", fi.Mode().Perm(), err)
 	}
 	clients, err := OpenClients(dir + "/oauth.db")
 	if err != nil {
