@@ -1,15 +1,15 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: procmon
-Upstream-Contact: Jeff Becker <jeff@lokinet.io>
+Upstream-Contact: Jeff Becker <jeff@llarp.net>
 
 Files: *
-Copyright: 2026 Jeff Becker <jeff@lokinet.io>
+Copyright: 2026 Jeff Becker <jeff@llarp.net>
 License: AGPL-3
 
 Files: internal/bpf/monitor.bpf.c
        internal/bpf/monitor_bpfel.o
        internal/bpf/include/asm/*
-Copyright: 2026 Jeff Becker <jeff@lokinet.io>
+Copyright: 2026 Jeff Becker <jeff@llarp.net>
 License: GPL-2
 
 License: AGPL-3
