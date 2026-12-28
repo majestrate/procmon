@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/user"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -578,5 +581,204 @@ func TestListenUnixOnly(t *testing.T) {
 	}
 	if _, err := ListenUnix(dir+"/other.sock", 0o400); err == nil {
 		t.Fatal("mode without owner write succeeded")
+	}
+
+	// ListenUnixWithGroup with current user's effective group succeeds.
+	grp, err := user.LookupGroupId(strconv.Itoa(os.Getegid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	grpSock := filepath.Join(dir, "group.sock")
+	gln, err := ListenUnixWithGroup(grpSock, 0o660, grp.Name)
+	if err != nil {
+		t.Fatalf("ListenUnixWithGroup(%q) failed: %v", grp.Name, err)
+	}
+	gln.Close()
+	os.Remove(grpSock)
+
+	// ListenUnixWithGroup with unknown group fails cleanly.
+	if _, err := ListenUnixWithGroup(filepath.Join(dir, "badgroup.sock"), 0o660, "procmon-nonexistent-group"); err == nil {
+		t.Fatal("ListenUnixWithGroup accepted unknown group")
+	}
+
+	// Blocked parent directory fails MkdirAll.
+	if _, err := ListenUnix(filepath.Join(reg, "api.sock"), 0o660); err == nil {
+		t.Fatal("ListenUnix under regular file succeeded")
+	}
+}
+
+func TestServerErrorsFlushesAndQueryBounds(t *testing.T) {
+	if _, err := New(nil, nil); err == nil {
+		t.Fatal("New(nil, nil) succeeded")
+	}
+
+	frozen := time.Unix(1_800_000_000, 0).UTC()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "metrics.db")
+	w, err := store.Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(frozen.Add(-time.Minute), frozen, []store.Sample{{
+		Container: "web", CgroupID: 7, Pid: 42, Tid: 42, Ppid: 1, Uid: 33, Comm: "nginx",
+		SyscallNr: 0, SyscallName: "read", Calls: 5, Errors: 1, TotalNs: 100,
+	}}, store.FlushMeta{ContainerCount: 1, Dropped: 2, Walks: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rd, err := store.OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(rd, nil); err == nil {
+		t.Fatal("New(rd, nil) succeeded")
+	}
+
+	key, _, err := oauth.LoadOrCreateKey(filepath.Join(dir, "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := oauth.OpenClients(filepath.Join(dir, "oauth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clients.Close()
+	_, secret, err := clients.Add("procmon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := oauth.New(oauth.Config{
+		BaseURL:  "https://procmon.example",
+		Clients:  clients,
+		Key:      key,
+		TokenTTL: time.Hour,
+		Now:      func() time.Time { return frozen },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(rd, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.WithNow(func() time.Time { return frozen })
+	h := srv.Handler()
+
+	// Issue a valid bearer token.
+	tReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader("grant_type=client_credentials"))
+	tReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tReq.SetBasicAuth("procmon", secret)
+	tRec := httptest.NewRecorder()
+	h.ServeHTTP(tRec, tReq)
+	if tRec.Code != http.StatusOK {
+		t.Fatalf("token status = %d", tRec.Code)
+	}
+	var issued struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(tRec.Body.Bytes(), &issued); err != nil {
+		t.Fatal(err)
+	}
+
+	// Malformed and invalid Authorization headers.
+	for _, hdr := range []string{"Basic abc", "Bearer ", "Bearer a b"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/flushes", nil)
+		req.Header.Set("Authorization", hdr)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Header().Get("WWW-Authenticate"), "invalid_request") {
+			t.Fatalf("auth %q: status=%d hdr=%q", hdr, rec.Code, rec.Header().Get("WWW-Authenticate"))
+		}
+	}
+	badTokReq := httptest.NewRequest(http.MethodGet, "/v1/flushes", nil)
+	badTokReq.Header.Set("Authorization", "Bearer not-a-valid-jwt")
+	badTokRec := httptest.NewRecorder()
+	h.ServeHTTP(badTokRec, badTokReq)
+	if badTokRec.Code != http.StatusUnauthorized || !strings.Contains(badTokRec.Header().Get("WWW-Authenticate"), "invalid_token") {
+		t.Fatalf("invalid token: status=%d hdr=%q", badTokRec.Code, badTokRec.Header().Get("WWW-Authenticate"))
+	}
+
+	authedGet := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Valid /v1/flushes with RFC3339 bounds and explicit limit.
+	sinceRFC := frozen.Add(-2 * time.Minute).Format(time.RFC3339)
+	untilRFC := frozen.Add(time.Minute).Format(time.RFC3339)
+	flRec := authedGet("/v1/flushes?since=" + sinceRFC + "&until=" + untilRFC + "&limit=5")
+	if flRec.Code != http.StatusOK {
+		t.Fatalf("flushes status = %d body %s", flRec.Code, flRec.Body.Bytes())
+	}
+	var flBody struct {
+		Flushes []struct {
+			ContainerCount int    `json:"container_count"`
+			RowCount       int    `json:"row_count"`
+			Calls          uint64 `json:"calls"`
+			Errors         uint64 `json:"errors"`
+			Dropped        uint64 `json:"dropped"`
+			Walks          uint64 `json:"walks"`
+		} `json:"flushes"`
+	}
+	if err := json.Unmarshal(flRec.Body.Bytes(), &flBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(flBody.Flushes) != 1 || flBody.Flushes[0].ContainerCount != 1 || flBody.Flushes[0].RowCount != 1 ||
+		flBody.Flushes[0].Calls != 5 || flBody.Flushes[0].Errors != 1 || flBody.Flushes[0].Dropped != 2 || flBody.Flushes[0].Walks != 3 {
+		t.Fatalf("flushes = %+v", flBody.Flushes)
+	}
+
+	// Valid /v1/forks with child_pid, comm, container.
+	fkRec := authedGet("/v1/forks?container=web&child_pid=42&comm=nginx")
+	if fkRec.Code != http.StatusOK {
+		t.Fatalf("forks status = %d body %s", fkRec.Code, fkRec.Body.Bytes())
+	}
+
+	// Bad query parameters across endpoints.
+	for _, bad := range []string{
+		"/v1/flushes?since=bad",
+		"/v1/flushes?until=bad",
+		"/v1/flushes?since=-1h",
+		"/v1/flushes?since=1m&until=1h",
+		"/v1/flushes?limit=0",
+		"/v1/flushes?limit=10001",
+		"/v1/flushes?limit=abc",
+		"/v1/syscall-stats?tid=-1",
+		"/v1/forks?since=bad",
+	} {
+		rec := authedGet(bad)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s status = %d, want 400", bad, rec.Code)
+		}
+	}
+
+	// Closed reader triggers 500 server_error on all query endpoints.
+	if err := rd.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, ep := range []string{
+		"/v1/syscall-stats",
+		"/v1/processes",
+		"/v1/uids",
+		"/v1/forks",
+		"/v1/flushes",
+	} {
+		rec := authedGet(ep)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("%s after db close status = %d, want 500", ep, rec.Code)
+		}
+	}
+
+	// writeJSON handles marshal errors cleanly.
+	jRec := httptest.NewRecorder()
+	writeJSON(jRec, http.StatusOK, make(chan int))
+	if jRec.Code != http.StatusInternalServerError {
+		t.Fatalf("writeJSON error status = %d", jRec.Code)
 	}
 }

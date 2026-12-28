@@ -856,3 +856,173 @@ func TestForksAndProcessesScopeParentAndCoalesceCgroupPath(t *testing.T) {
 		t.Fatal("expected out-of-range syscall_nr to fail")
 	}
 }
+
+func TestOpenReadOnlyErrors(t *testing.T) {
+	if _, err := OpenReadOnly(""); err == nil {
+		t.Fatal("OpenReadOnly empty path succeeded")
+	}
+	if _, err := OpenReadOnly(t.TempDir()); err == nil {
+		t.Fatal("OpenReadOnly directory succeeded")
+	}
+	if _, err := OpenReadOnly(t.TempDir() + "/missing.db"); err == nil {
+		t.Fatal("OpenReadOnly missing file succeeded")
+	}
+
+	// Database with syscall_stats but missing pid_comm.
+	path := t.TempDir() + "/partial.db"
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE syscall_stats (id INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if _, err := OpenReadOnly(path); err == nil || !strings.Contains(err.Error(), "database has no pid_comm table") {
+		t.Fatalf("missing pid_comm err = %v", err)
+	}
+
+	// Database with syscall_stats and pid_comm but missing container_users.
+	db, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE pid_comm (id INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if _, err := OpenReadOnly(path); err == nil || !strings.Contains(err.Error(), "database has no container_users table") {
+		t.Fatalf("missing container_users err = %v", err)
+	}
+}
+
+func TestReaderValidationAndEdgePaths(t *testing.T) {
+	if _, err := u32Ptr(sql.NullInt64{Int64: -1, Valid: true}, "pid"); err == nil {
+		t.Fatal("u32Ptr(-1) succeeded")
+	}
+	if _, err := u32Ptr(sql.NullInt64{Int64: math.MaxUint32 + 1, Valid: true}, "pid"); err == nil {
+		t.Fatal("u32Ptr(MaxUint32+1) succeeded")
+	}
+
+	path := t.TempDir() + "/metrics.db"
+	w, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_700_000_000, 0).UTC()
+	t1 := t0.Add(time.Minute)
+	if err := w.Write(t0, t1, []Sample{
+		{Container: "web", CgroupID: 1, Pid: 10, Tid: 10, Ppid: 1, Uid: 33, Comm: "nginx", CgroupPath: "/system.slice/nginx.service", SyscallNr: 0, SyscallName: "read", Calls: 3},
+	}, FlushMeta{ContainerCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := context.Background()
+
+	// Limit < 1 rejected by all query methods.
+	if _, err := r.SyscallStats(ctx, StatsFilter{Limit: 0}); err == nil {
+		t.Fatal("SyscallStats Limit=0 succeeded")
+	}
+	if _, err := r.Processes(ctx, ProcessFilter{Limit: 0}); err == nil {
+		t.Fatal("Processes Limit=0 succeeded")
+	}
+	if _, err := r.UIDs(ctx, UIDFilter{Limit: 0}); err == nil {
+		t.Fatal("UIDs Limit=0 succeeded")
+	}
+	if _, err := r.Forks(ctx, ForkFilter{Limit: 0}); err == nil {
+		t.Fatal("Forks Limit=0 succeeded")
+	}
+	if _, err := r.Flushes(ctx, time.Time{}, time.Time{}, 0); err == nil {
+		t.Fatal("Flushes Limit=0 succeeded")
+	}
+
+	// Empty window bounds return empty slice cleanly on Processes, UIDs, and Forks.
+	if procs, err := r.Processes(ctx, ProcessFilter{Since: t1, Until: t1, Limit: 10}); err != nil || len(procs) != 0 {
+		t.Fatalf("empty Processes = %+v, %v", procs, err)
+	}
+	if uids, err := r.UIDs(ctx, UIDFilter{Since: t1, Until: t1, Limit: 10}); err != nil || len(uids) != 0 {
+		t.Fatalf("empty UIDs = %+v, %v", uids, err)
+	}
+	if forks, err := r.Forks(ctx, ForkFilter{Since: t1, Until: t1, Limit: 10}); err != nil || len(forks) != 0 {
+		t.Fatalf("empty Forks = %+v, %v", forks, err)
+	}
+
+	// SyscallStats filtered by SyscallName without Container (hits nameOn=1 in statsQuery).
+	byName, err := r.SyscallStats(ctx, StatsFilter{SyscallName: "read", Limit: 10})
+	if err != nil || len(byName) != 1 || byName[0].SyscallName != "read" {
+		t.Fatalf("SyscallStats by SyscallName = %+v, %v", byName, err)
+	}
+
+	// Processes filtered by Pid and Comm without Container (hits pidOn=1, commOn=1 in processQuery).
+	pid := uint32(10)
+	byPidComm, err := r.Processes(ctx, ProcessFilter{Pid: &pid, Comm: "nginx", Limit: 10})
+	if err != nil || len(byPidComm) != 1 || *byPidComm[0].Pid != 10 {
+		t.Fatalf("Processes by pid/comm = %+v, %v", byPidComm, err)
+	}
+
+	// Canceled context fails cleanly on all query methods.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := r.SyscallStats(canceled, StatsFilter{Limit: 10}); err == nil {
+		t.Fatal("canceled SyscallStats succeeded")
+	}
+	if _, err := r.Processes(canceled, ProcessFilter{Limit: 10}); err == nil {
+		t.Fatal("canceled Processes succeeded")
+	}
+	if _, err := r.UIDs(canceled, UIDFilter{Limit: 10}); err == nil {
+		t.Fatal("canceled UIDs succeeded")
+	}
+	if _, err := r.Forks(canceled, ForkFilter{Limit: 10}); err == nil {
+		t.Fatal("canceled Forks succeeded")
+	}
+	if _, err := r.Flushes(canceled, time.Time{}, time.Time{}, 10); err == nil {
+		t.Fatal("canceled Flushes succeeded")
+	}
+}
+
+func TestReaderRejectsOutOfRangeDBValues(t *testing.T) {
+	path := t.TempDir() + "/bad.db"
+	w, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_700_000_000, 0).UTC()
+	var badRowID int64
+	if err := w.db.QueryRow(`INSERT INTO pid_comm (pid, tid, ppid, uid, comm, cgroup_path) VALUES (-1, -1, -1, -1, 'bad', '') RETURNING id`).Scan(&badRowID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.db.Exec(`INSERT INTO syscall_stats (window_start, window_end, container, cgroup_id, pid_comm_id, syscall_nr, syscall_name, calls, errors, total_ns) VALUES (?, ?, 'bad', 1, ?, 0, 'read', 1, 0, 1)`, t0.UnixNano(), t0.UnixNano(), badRowID); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := context.Background()
+
+	if _, err := r.SyscallStats(ctx, StatsFilter{Limit: 10}); err == nil {
+		t.Fatal("SyscallStats accepted negative pid")
+	}
+	if _, err := r.Processes(ctx, ProcessFilter{Limit: 10}); err == nil {
+		t.Fatal("Processes accepted negative pid")
+	}
+	if _, err := r.UIDs(ctx, UIDFilter{Limit: 10}); err == nil {
+		t.Fatal("UIDs accepted negative uid")
+	}
+	if _, err := r.Forks(ctx, ForkFilter{Limit: 10}); err == nil {
+		t.Fatal("Forks accepted negative parent_pid")
+	}
+}

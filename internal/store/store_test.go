@@ -5,6 +5,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -688,4 +690,65 @@ func countPidComm(t *testing.T, s *Store) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+func TestStoreOpenAndClosedErrors(t *testing.T) {
+	if _, err := Open("", 0); err == nil {
+		t.Fatal("Open empty path succeeded")
+	}
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(filepath.Join(blocker, "metrics.db"), 0); err == nil {
+		t.Fatal("Open under regular file succeeded")
+	}
+	if _, err := Open(dir, 0); err == nil {
+		t.Fatal("Open directory succeeded")
+	}
+
+	s, err := Open(filepath.Join(dir, "metrics.db"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Empty UpsertContainerUsers is a no-op.
+	if err := s.UpsertContainerUsers(nil, time.Now()); err != nil {
+		t.Fatalf("empty UpsertContainerUsers = %v", err)
+	}
+	// SetRetain valid values.
+	if err := s.SetRetain(time.Hour); err != nil {
+		t.Fatalf("SetRetain(1h) = %v", err)
+	}
+	if err := s.SetRetain(0); err != nil {
+		t.Fatalf("SetRetain(0) = %v", err)
+	}
+	// Write with unsorted samples exercising every sort tie-breaker field.
+	base := time.Unix(1_700_000_000, 0).UTC()
+	samples := []Sample{
+		{Container: "web", CgroupID: 1, Pid: 10, Tid: 10, Ppid: 1, Uid: 0, Comm: "b", CgroupPath: "/b", SyscallNr: 2, SyscallName: "open", Calls: 1},
+		{Container: "web", CgroupID: 1, Pid: 10, Tid: 10, Ppid: 1, Uid: 0, Comm: "b", CgroupPath: "/b", SyscallNr: 1, SyscallName: "write", Calls: 1},
+		{Container: "web", CgroupID: 1, Pid: 10, Tid: 10, Ppid: 1, Uid: 0, Comm: "b", CgroupPath: "/a", SyscallNr: 1, SyscallName: "write", Calls: 1},
+		{Container: "web", CgroupID: 1, Pid: 10, Tid: 10, Ppid: 1, Uid: 0, Comm: "a", CgroupPath: "/a", SyscallNr: 1, SyscallName: "write", Calls: 1},
+		{Container: "web", CgroupID: 1, Pid: 10, Tid: 10, Ppid: 2, Uid: 1, Comm: "a", CgroupPath: "/a", SyscallNr: 1, SyscallName: "write", Calls: 1},
+		{Container: "web", CgroupID: 1, Pid: 10, Tid: 10, Ppid: 2, Uid: 0, Comm: "a", CgroupPath: "/a", SyscallNr: 1, SyscallName: "write", Calls: 1},
+		{Container: "app", CgroupID: 2, Pid: 5, Tid: 5, Ppid: 1, Uid: 0, Comm: "a", CgroupPath: "/", SyscallNr: 0, SyscallName: "read", Calls: 1},
+	}
+	if err := s.Write(base, base, samples, FlushMeta{ContainerCount: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Write(base, base, samples, FlushMeta{}); err == nil {
+		t.Fatal("Write succeeded after Close")
+	}
+	cid := uint32(0)
+	if err := s.UpsertContainerUsers([]ContainerUser{{Container: "web", Uid: 0, ContainerUid: &cid}}, base); err == nil {
+		t.Fatal("UpsertContainerUsers succeeded after Close")
+	}
+	if err := s.Vacuum(); err == nil {
+		t.Fatal("Vacuum succeeded after Close")
+	}
 }

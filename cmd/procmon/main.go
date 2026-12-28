@@ -24,7 +24,15 @@ import (
 	"github.com/majestrate/procmon/internal/store"
 )
 
-var loadCollector = bpf.Load
+type collector interface {
+	agent.Collector
+	Validate() error
+	Close() error
+}
+
+var loadCollector = func() (collector, error) {
+	return bpf.Load()
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

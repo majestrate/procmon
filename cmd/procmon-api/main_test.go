@@ -80,6 +80,46 @@ func TestClientCommands(t *testing.T) {
 	if _, err := captureRun(t, []string{"-config", cfgPath, "nope"}); err == nil {
 		t.Fatal("unknown command was accepted")
 	}
+	if _, err := captureRun(t, []string{"-config", cfgPath, "client", "add", "a", "b"}); err == nil {
+		t.Fatal("client add with extra arg was accepted")
+	}
+	if _, err := captureRun(t, []string{"-config", cfgPath, "client", "remove"}); err == nil {
+		t.Fatal("client remove without id was accepted")
+	}
+	if _, err := captureRun(t, []string{"-config", cfgPath, "client", "list", "extra"}); err == nil {
+		t.Fatal("client list with extra arg was accepted")
+	}
+	if _, err := captureRun(t, []string{"-config", cfgPath, "client", "unknown"}); err == nil {
+		t.Fatal("unknown client subcommand was accepted")
+	}
+
+	// Help flag returns nil; invalid flag and missing config fail.
+	if _, err := captureRun(t, []string{"-h"}); err != nil {
+		t.Fatalf("run(-h) = %v", err)
+	}
+	if _, err := captureRun(t, []string{"-nope"}); err == nil {
+		t.Fatal("unknown flag was accepted")
+	}
+	if _, err := captureRun(t, []string{"-config", dir + "/missing.toml"}); err == nil {
+		t.Fatal("missing config was accepted")
+	}
+
+	// Debug config and OpenClients failure in runClient.
+	blocker := dir + "/blocker"
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badClientCfg := dir + "/badclient.toml"
+	if err := os.WriteFile(badClientCfg, []byte(
+		"base_url = \"https://procmon.example\"\n"+
+			"clients_db = \""+blocker+"/oauth.db\"\n"+
+			"debug = true\n",
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureRun(t, []string{"-config", badClientCfg, "client", "list"}); err == nil {
+		t.Fatal("runClient succeeded with unwritable clients_db")
+	}
 }
 
 func parseAdded(out string) (id, secret string, ok bool) {

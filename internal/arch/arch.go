@@ -20,12 +20,16 @@ type Info struct {
 // Current returns the architecture of this process.
 // Syscall numbers collected and served by this process use that ABI.
 func Current() (Info, error) {
-	switch runtime.GOARCH {
+	return forArch(runtime.GOARCH)
+}
+
+func forArch(goarch string) (Info, error) {
+	switch goarch {
 	case "amd64":
 		return Info{Machine: "x86_64", GoArch: "amd64"}, nil
 	case "arm64":
 		return Info{Machine: "aarch64", GoArch: "arm64"}, nil
 	default:
-		return Info{}, fmt.Errorf("unsupported architecture %s", runtime.GOARCH)
+		return Info{}, fmt.Errorf("unsupported architecture %s", goarch)
 	}
 }

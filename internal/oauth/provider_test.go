@@ -3,7 +3,13 @@
 package oauth
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-jose/go-jose/v4"
 )
 
 func TestClientCredentialsAndExpiry(t *testing.T) {
@@ -354,4 +362,336 @@ func tokenForm(t *testing.T, h http.Handler, body string) *httptest.ResponseReco
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestProviderConfigValidationAndAccessors(t *testing.T) {
+	dir := t.TempDir()
+	key, _, err := LoadOrCreateKey(filepath.Join(dir, "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := OpenClients(filepath.Join(dir, "oauth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clients.Close()
+
+	smallKey, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	badConfigs := []Config{
+		{BaseURL: "http://example.com", Clients: clients, Key: key, TokenTTL: time.Hour},
+		{BaseURL: "https://example.com", Clients: nil, Key: key, TokenTTL: time.Hour},
+		{BaseURL: "https://example.com", Clients: clients, Key: nil, TokenTTL: time.Hour},
+		{BaseURL: "https://example.com", Clients: clients, Key: smallKey, TokenTTL: time.Hour},
+		{BaseURL: "https://example.com", Clients: clients, Key: key, TokenTTL: 500 * time.Millisecond},
+		{BaseURL: "https://example.com", Clients: clients, Key: key, TokenTTL: 25 * time.Hour},
+	}
+	for i, cfg := range badConfigs {
+		if _, err := New(cfg); err == nil {
+			t.Fatalf("case %d: New unexpectedly succeeded", i)
+		}
+	}
+
+	if _, err := cleanPrefix("no-slash"); err == nil {
+		t.Fatal("cleanPrefix accepted missing leading slash")
+	}
+	for _, bad := range []string{"https://example.com/a//b", "https://example.com/./a", "https://example.com/../a"} {
+		if _, err := ParseBaseURL(bad); err == nil {
+			t.Fatalf("ParseBaseURL(%q) unexpectedly succeeded", bad)
+		}
+	}
+
+	p, err := New(Config{
+		BaseURL:  "https://procmon.example/api/",
+		Clients:  clients,
+		Key:      key,
+		TokenTTL: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Origin() != "https://procmon.example" {
+		t.Fatalf("Origin = %q", p.Origin())
+	}
+	if p.MetadataPath() != "/.well-known/oauth-authorization-server/api" {
+		t.Fatalf("MetadataPath = %q", p.MetadataPath())
+	}
+
+	mux := http.NewServeMux()
+	p.Register(mux)
+	jwksRec := httptest.NewRecorder()
+	mux.ServeHTTP(jwksRec, httptest.NewRequest(http.MethodGet, "/api/oauth/jwks", nil))
+	if jwksRec.Code != http.StatusOK {
+		t.Fatalf("jwks status = %d body %s", jwksRec.Code, jwksRec.Body.Bytes())
+	}
+	var jwks jose.JSONWebKeySet
+	if err := json.Unmarshal(jwksRec.Body.Bytes(), &jwks); err != nil {
+		t.Fatal(err)
+	}
+	if len(jwks.Keys) != 1 || jwks.Keys[0].KeyID != p.kid || jwks.Keys[0].Algorithm != string(jose.RS256) || jwks.Keys[0].Use != "sig" {
+		t.Fatalf("jwks = %+v", jwks.Keys)
+	}
+}
+
+func TestVerifyRejectsInvalidTokensAndAudienceJSON(t *testing.T) {
+	stubArgon2(t)
+	dir := t.TempDir()
+	key, _, err := LoadOrCreateKey(filepath.Join(dir, "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey, err := rsa.GenerateKey(rand.Reader, keyBits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := OpenClients(filepath.Join(dir, "oauth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clients.Close()
+	if _, _, err := clients.Add("procmon"); err != nil {
+		t.Fatal(err)
+	}
+	frozen := time.Unix(1_800_000_000, 0).UTC()
+	p, err := New(Config{
+		BaseURL:  "https://procmon.example",
+		Clients:  clients,
+		Key:      key,
+		TokenTTL: time.Hour,
+		Now:      func() time.Time { return frozen },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sign := func(k *rsa.PrivateKey, kid string, payload []byte) string {
+		t.Helper()
+		opts := (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kid)
+		signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: k}, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj, err := signer.Sign(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := obj.CompactSerialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	// Malformed token.
+	if err := p.Verify("not-a-jwt"); err == nil {
+		t.Fatal("malformed token accepted")
+	}
+	// Wrong kid.
+	if err := p.Verify(sign(key, "wrong-kid", []byte(`{}`))); err == nil {
+		t.Fatal("wrong kid accepted")
+	}
+	// Right kid, wrong signing key.
+	if err := p.Verify(sign(otherKey, p.kid, []byte(`{}`))); err == nil {
+		t.Fatal("bad signature accepted")
+	}
+	// Invalid JSON payload.
+	if err := p.Verify(sign(key, p.kid, []byte(`not-json`))); err == nil {
+		t.Fatal("invalid json claims accepted")
+	}
+	// Wrong audience (multi-element array exercises audience.MarshalJSON/UnmarshalJSON).
+	wrongAud, err := json.Marshal(claims{
+		Iss: p.issuer, Sub: "procmon", Aud: audience{"https://other.example", "https://third.example"},
+		Iat: frozen.Unix(), Nbf: frozen.Unix(), Exp: frozen.Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Verify(sign(key, p.kid, wrongAud)); err == nil {
+		t.Fatal("wrong audience accepted")
+	}
+	// Valid multi-element audience array succeeds.
+	multiAud, err := json.Marshal(claims{
+		Iss: p.issuer, Sub: "procmon", Aud: audience{"https://other.example", p.issuer},
+		Iat: frozen.Unix(), Nbf: frozen.Unix(), Exp: frozen.Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Verify(sign(key, p.kid, multiAud)); err != nil {
+		t.Fatalf("multi-element audience rejected: %v", err)
+	}
+	// Future nbf rejected.
+	futureNbf, err := json.Marshal(claims{
+		Iss: p.issuer, Sub: "procmon", Aud: audience{p.issuer},
+		Iat: frozen.Unix(), Nbf: frozen.Add(time.Minute).Unix(), Exp: frozen.Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Verify(sign(key, p.kid, futureNbf)); err == nil {
+		t.Fatal("future nbf accepted")
+	}
+	// Invalid audience JSON type rejected.
+	var a audience
+	if err := json.Unmarshal([]byte(`123`), &a); err == nil {
+		t.Fatal("audience accepted integer JSON")
+	}
+}
+
+func TestTokenEndpointAuthErrorsAndWriteJSON(t *testing.T) {
+	stubArgon2(t)
+	dir := t.TempDir()
+	key, _, err := LoadOrCreateKey(filepath.Join(dir, "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := OpenClients(filepath.Join(dir, "oauth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(Config{
+		BaseURL:  "https://procmon.example",
+		Clients:  clients,
+		Key:      key,
+		TokenTTL: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	p.Register(mux)
+
+	send := func(authHeader, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if authHeader != "" {
+			req.Header.Set("Authorization", authHeader)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := send("Bearer tok", "grant_type=client_credentials"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("non-Basic auth status = %d", rec.Code)
+	}
+	if rec := send("Basic !!!", "grant_type=client_credentials"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed Basic auth status = %d", rec.Code)
+	}
+	// Bad percent-encoding in Basic id and secret.
+	reqBadID := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader("grant_type=client_credentials"))
+	reqBadID.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqBadID.SetBasicAuth("%zz", "ok")
+	recBadID := httptest.NewRecorder()
+	mux.ServeHTTP(recBadID, reqBadID)
+	if recBadID.Code != http.StatusBadRequest {
+		t.Fatalf("bad Basic id escape status = %d", recBadID.Code)
+	}
+
+	reqBadSec := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader("grant_type=client_credentials"))
+	reqBadSec.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqBadSec.SetBasicAuth("ok", "%zz")
+	recBadSec := httptest.NewRecorder()
+	mux.ServeHTTP(recBadSec, reqBadSec)
+	if recBadSec.Code != http.StatusBadRequest {
+		t.Fatalf("bad Basic secret escape status = %d", recBadSec.Code)
+	}
+
+	// Both Basic and form credentials.
+	reqBoth := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader("grant_type=client_credentials&client_id=a&client_secret=b"))
+	reqBoth.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqBoth.SetBasicAuth("a", "b")
+	recBoth := httptest.NewRecorder()
+	mux.ServeHTTP(recBoth, reqBoth)
+	if recBoth.Code != http.StatusBadRequest {
+		t.Fatalf("both auth methods status = %d", recBoth.Code)
+	}
+
+	// Closed clients DB triggers 500 server_error.
+	if err := clients.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rec := tokenRequest(t, mux, "procmon", "secret"); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("closed db status = %d", rec.Code)
+	}
+
+	// writeJSON handles marshal error cleanly.
+	rec := httptest.NewRecorder()
+	writeJSON(rec, http.StatusOK, make(chan int))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("unmarshalable writeJSON status = %d", rec.Code)
+	}
+}
+
+func TestLoadOrCreateKeyFormatsAndErrors(t *testing.T) {
+	dir := t.TempDir()
+
+	// Directory path fails to read.
+	if _, _, err := LoadOrCreateKey(dir); err == nil {
+		t.Fatal("LoadOrCreateKey on directory succeeded")
+	}
+
+	// Blocked parent directory fails MkdirAll.
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadOrCreateKey(filepath.Join(blocker, "key.pem")); err == nil {
+		t.Fatal("LoadOrCreateKey under file succeeded")
+	}
+
+	// Valid PKCS#1 2048-bit RSA key loads cleanly.
+	rsaKey, err := rsa.GenerateKey(rand.Reader, keyBits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs1Path := filepath.Join(dir, "pkcs1.pem")
+	pkcs1PEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)})
+	if err := os.WriteFile(pkcs1Path, pkcs1PEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, created, err := LoadOrCreateKey(pkcs1Path)
+	if err != nil || created || loaded.N.Cmp(rsaKey.N) != 0 {
+		t.Fatalf("PKCS#1 load = created:%v err:%v", created, err)
+	}
+
+	// Reject malformed PEM, short PKCS#1, corrupt PKCS#1, non-RSA PKCS#8, short PKCS#8, corrupt PKCS#8, unknown PEM type.
+	smallRSA, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallPKCS8, err := x509.MarshalPKCS8PrivateKey(smallRSA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecPKCS8, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	badPEMs := [][]byte{
+		[]byte("not pem data"),
+		pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(smallRSA)}),
+		pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("corrupt")}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: smallPKCS8}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: ecPKCS8}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("corrupt")}),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("cert")}),
+	}
+	for i, body := range badPEMs {
+		p := filepath.Join(dir, "bad.pem")
+		if err := os.WriteFile(p, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := LoadOrCreateKey(p); err == nil {
+			t.Fatalf("bad PEM case %d unexpectedly loaded", i)
+		}
+	}
 }

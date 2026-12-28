@@ -58,6 +58,11 @@ func TestSIGTERMStopsArgonCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Send SIGHUP to exercise the reload select arm (missing config file is skipped cleanly).
+	if err := proc.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(25 * time.Millisecond)
 	// SIGINT is handled by the same NotifyContext case.
 	if err := proc.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
@@ -72,6 +77,13 @@ func TestSIGTERMStopsArgonCache(t *testing.T) {
 	}
 	if n := argonPurgeLoops(); n != 0 {
 		t.Fatalf("purge loops after SIGTERM = %d, want 0", n)
+	}
+
+	// serve returns startup error when newState fails.
+	badCfg := cfg
+	badCfg.DB = filepath.Join(dir, "missing.db")
+	if err := serve(badCfg, filepath.Join(dir, "api.toml")); err == nil {
+		t.Fatal("serve succeeded with missing DB")
 	}
 }
 

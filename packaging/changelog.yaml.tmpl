@@ -2,7 +2,7 @@
 # version and Debian revision. Older entries keep the version they
 # were released as.
 - semver: "{{.DebianVersion}}"
-  date: "2026-12-28T01:04:59Z"
+  date: "2026-12-28T02:19:00Z"
   packager: "Jeff Becker <jeff@lokinet.io>"
   deb:
     urgency: medium
@@ -17,6 +17,7 @@
     - note: "Fix eBPF drop/inflight accounting in trace_enter and align bpf2go to v0.22.0."
     - note: "Close gzip writer before syncing man pages, check output file close errors in cmd/build, switch procmon.service to Type=notify with READY=1, run systemd-tmpfiles before starting procmon.target in postinst, and sync copyright and man page docs."
     - note: "Preserve /run/procmon across procmon-api.service stop/restart with RuntimeDirectoryPreserve=yes so LXC directory bind mounts keep the same inode."
+    - note: "Expand unit test path coverage across agent, api, oauth, store, lxc, bpf, config, sqlstmt, arch, and cmd packages (66.6% to 86.9% statement coverage)."
 - semver: "0.5.0-1"
   date: "2026-12-23T21:01:34Z"
   packager: "Jeff Becker <jeff@lokinet.io>"

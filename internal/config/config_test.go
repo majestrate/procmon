@@ -102,12 +102,16 @@ func TestLoadConfigRejects(t *testing.T) {
 	path := dir + "/procmon.toml"
 	cases := []string{
 		"flush_interval = \"0\"\n",
+		"flush_interval = \"notaduration\"\n",
+		"flush_interval = true\n",
+		"flush_interval = 1.5\n",
 		"discover_interval = \"-1s\"\n",
 		"retain = \"-1s\"\n",
 		"vacuum_interval = \"-1s\"\n",
 		"flush_interval = 30\n",
 		"vacuum_interval = 24\n",
 		"vacuum_on_start = \"true\"\n",
+		"db = [\n",
 		"db = \"/var/lib/procmon/metrics.db\"\nflush-interval = \"30s\"\n",
 	}
 	for _, body := range cases {
@@ -117,6 +121,38 @@ func TestLoadConfigRejects(t *testing.T) {
 		if _, err := LoadConfig(path); err == nil {
 			t.Fatalf("accepted %q", body)
 		}
+	}
+	if _, err := LoadConfig(dir + "/missing.toml"); err == nil {
+		t.Fatal("missing config file was accepted")
+	}
+}
+
+func TestLoadConfigExplicitValues(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/procmon.toml"
+	body := `
+db = "/tmp/custom.db"
+cgroup_root = "/sys/fs/cgroup/unified"
+payload_prefix = "custom.payload."
+flush_interval = "15s"
+discover_interval = "5s"
+retain = "48h"
+vacuum_interval = "12h"
+vacuum_on_start = true
+debug = true
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DB != "/tmp/custom.db" || cfg.CgroupRoot != "/sys/fs/cgroup/unified" || cfg.PayloadPrefix != "custom.payload." {
+		t.Fatalf("paths = %+v", cfg)
+	}
+	if cfg.FlushInterval != 15*time.Second || cfg.DiscoverInterval != 5*time.Second || cfg.Retain != 48*time.Hour || cfg.VacuumInterval != 12*time.Hour || !cfg.VacuumOnStart || !cfg.Debug {
+		t.Fatalf("cfg = %+v", cfg)
 	}
 }
 

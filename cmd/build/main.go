@@ -57,7 +57,11 @@ type buildTarget struct {
 }
 
 func currentTarget() (buildTarget, error) {
-	switch runtime.GOARCH {
+	return targetFor(runtime.GOARCH)
+}
+
+func targetFor(goarch string) (buildTarget, error) {
+	switch goarch {
 	case "amd64":
 		return buildTarget{
 			goarch:  "amd64",
@@ -73,7 +77,7 @@ func currentTarget() (buildTarget, error) {
 			bpf:     "internal/bpf/monitor_arm64_bpfel.o",
 		}, nil
 	default:
-		return buildTarget{}, fmt.Errorf("unsupported architecture %s", runtime.GOARCH)
+		return buildTarget{}, fmt.Errorf("unsupported architecture %s", goarch)
 	}
 }
 

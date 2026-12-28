@@ -18,9 +18,21 @@ import (
 	"github.com/majestrate/procmon/internal/syscalls"
 )
 
+// Collector is the eBPF collector interface used by Agent.
+// *bpf.Collector implements it.
+type Collector interface {
+	Watch(id uint64) error
+	Unwatch(id uint64) error
+	SetEpoch(epoch uint32) error
+	Attach() error
+	Detach()
+	Drain() ([]bpf.Metric, error)
+	CounterDelta() (bpf.Counters, error)
+}
+
 // Agent ties cgroup discovery, the BPF collector, and SQLite together.
 type Agent struct {
-	Collector *bpf.Collector
+	Collector Collector
 	Store     *store.Store
 	Discover  lxc.Discoverer
 	ProcRoot  string

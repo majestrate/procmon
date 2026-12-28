@@ -2,7 +2,24 @@
 
 package bpf
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
+)
+
+type fakeLink struct {
+	link.Link
+	closed int
+}
+
+func (f *fakeLink) Close() error {
+	f.closed++
+	return nil
+}
 
 func TestCommString(t *testing.T) {
 	var b [16]int8
@@ -65,5 +82,55 @@ func TestValidateRejectsUnloadedCollector(t *testing.T) {
 	}
 	if err := (&Collector{}).Validate(); err == nil {
 		t.Fatal("unloaded Collector.Validate() succeeded")
+	}
+	l := &fakeLink{}
+	loaded := &Collector{objs: &monitorObjects{}, links: []link.Link{l}}
+	if err := loaded.Validate(); err != nil {
+		t.Fatalf("already-attached Validate() err = %v", err)
+	}
+	if err := loaded.Attach(); err != nil {
+		t.Fatalf("already-attached Attach() err = %v", err)
+	}
+	loaded.Detach()
+	if l.closed != 1 || loaded.links != nil {
+		t.Fatalf("Detach closed=%d links=%v", l.closed, loaded.links)
+	}
+	loaded.Detach()
+	if l.closed != 1 {
+		t.Fatalf("second Detach closed=%d, want 1", l.closed)
+	}
+}
+
+func TestCollectorGuardsAndClose(t *testing.T) {
+	c := &Collector{}
+	if err := c.Watch(0); err == nil {
+		t.Fatal("Watch(0) succeeded")
+	}
+	if err := c.SetEpoch(0); err == nil {
+		t.Fatal("SetEpoch(0) succeeded")
+	}
+	var nilColl *Collector
+	if err := nilColl.Close(); err != nil {
+		t.Fatalf("nil Close() = %v", err)
+	}
+	l := &fakeLink{}
+	c.links = []link.Link{l}
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close() with nil objs = %v", err)
+	}
+	if l.closed != 1 {
+		t.Fatalf("Close did not detach link: closed=%d", l.closed)
+	}
+}
+
+func TestLoadErrorFormatsVerifier(t *testing.T) {
+	plain := loadError(errors.New("eperm"))
+	if !strings.Contains(plain.Error(), "load bpf program: eperm") {
+		t.Fatalf("plain loadError = %q", plain)
+	}
+	ve := &ebpf.VerifierError{Cause: errors.New("verify failed"), Log: []string{"invalid mem access"}}
+	wrapped := loadError(ve)
+	if !strings.Contains(wrapped.Error(), "invalid mem access") {
+		t.Fatalf("verifier loadError = %q", wrapped)
 	}
 }

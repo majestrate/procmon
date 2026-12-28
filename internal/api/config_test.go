@@ -72,3 +72,54 @@ debug = true
 		t.Fatalf("clients_db = %s", cfg.ClientsDB)
 	}
 }
+
+func TestLoadConfigValidationErrorsAndExplicitPaths(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := LoadConfig(dir + "/missing.toml"); err == nil {
+		t.Fatal("missing file was accepted")
+	}
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"missing_base_url", "debug = true\n"},
+		{"relative_listen", "base_url = \"https://procmon.example\"\nlisten = \"api.sock\"\n"},
+		{"bad_mode_non_octal", "base_url = \"https://procmon.example\"\nlisten_mode = \"999\"\n"},
+		{"bad_mode_no_owner_rw", "base_url = \"https://procmon.example\"\nlisten_mode = \"0440\"\n"},
+		{"bad_mode_special_bit", "base_url = \"https://procmon.example\"\nlisten_mode = \"1660\"\n"},
+		{"bad_ttl_syntax", "base_url = \"https://procmon.example\"\ntoken_ttl = \"forever\"\n"},
+		{"bad_ttl_too_short", "base_url = \"https://procmon.example\"\ntoken_ttl = \"500ms\"\n"},
+		{"bad_ttl_too_long", "base_url = \"https://procmon.example\"\ntoken_ttl = \"25h\"\n"},
+	}
+	for _, tc := range cases {
+		p := dir + "/" + tc.name + ".toml"
+		if err := os.WriteFile(p, []byte(tc.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(p); err == nil {
+			t.Fatalf("%s: LoadConfig unexpectedly succeeded", tc.name)
+		}
+	}
+
+	fullPath := dir + "/full.toml"
+	full := `
+base_url = "https://procmon.example"
+listen = "/tmp/procmon.sock"
+listen_mode = "0600"
+db = "/tmp/m.db"
+clients_db = "/tmp/c.db"
+signing_key = "/tmp/k.pem"
+token_ttl = "2h"
+`
+	if err := os.WriteFile(fullPath, []byte(full), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(fullPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Listen != "/tmp/procmon.sock" || cfg.ListenMode != 0o600 || cfg.DB != "/tmp/m.db" || cfg.ClientsDB != "/tmp/c.db" || cfg.SigningKey != "/tmp/k.pem" || cfg.TokenTTL != 2*time.Hour {
+		t.Fatalf("explicit cfg = %+v", cfg)
+	}
+}

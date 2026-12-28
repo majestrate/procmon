@@ -4,8 +4,10 @@ package oauth
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -451,4 +453,119 @@ func stubArgon2(t *testing.T) *atomic.Int32 {
 	}
 	t.Cleanup(func() { argon2Key = real })
 	return &calls
+}
+
+func TestOpenClientsErrorsAndClosedDB(t *testing.T) {
+	if _, err := OpenClients(""); err == nil {
+		t.Fatal("OpenClients empty path succeeded")
+	}
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenClients(filepath.Join(blocker, "oauth.db")); err == nil {
+		t.Fatal("OpenClients under regular file succeeded")
+	}
+	if _, err := OpenClients(dir); err == nil {
+		t.Fatal("OpenClients on directory succeeded")
+	}
+
+	c, err := OpenClients(filepath.Join(dir, "oauth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Invalid client IDs.
+	if _, _, err := c.Add("bad/id"); err == nil {
+		t.Fatal("Add accepted invalid character")
+	}
+	if _, _, err := c.Add(strings.Repeat("a", 129)); err == nil {
+		t.Fatal("Add accepted 129-char client id")
+	}
+	if err := validClientID(""); err == nil {
+		t.Fatal("validClientID accepted empty string")
+	}
+	if err := validClientID("Az09._-"); err != nil {
+		t.Fatalf("validClientID rejected valid chars: %v", err)
+	}
+
+	// Operations on closed Clients fail cleanly.
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Add("after-close"); err == nil {
+		t.Fatal("Add succeeded after Close")
+	}
+	if err := c.Remove("after-close"); err == nil {
+		t.Fatal("Remove succeeded after Close")
+	}
+	if _, err := c.List(); err == nil {
+		t.Fatal("List succeeded after Close")
+	}
+	if _, err := c.Valid("after-close", "secret"); err == nil {
+		t.Fatal("Valid succeeded after Close")
+	}
+	if _, err := c.Exists("after-close"); err == nil {
+		t.Fatal("Exists succeeded after Close")
+	}
+}
+
+func TestDecodeArgon2iRejectsMalformed(t *testing.T) {
+	goodSalt := base64.RawStdEncoding.EncodeToString(make([]byte, argonSaltLen))
+	goodKey := base64.RawStdEncoding.EncodeToString(make([]byte, argonKeyLen))
+	cases := []string{
+		"",
+		"$argon2i$v=18$m=65536,t=3,p=4$" + goodSalt + "$" + goodKey,
+		"$argon2i$v=19$m65536,t=3,p=4$" + goodSalt + "$" + goodKey,
+		"$argon2i$v=19$m=65536,m=65536,t=3,p=4$" + goodSalt + "$" + goodKey,
+		"$argon2i$v=19$m=abc,t=3,p=4$" + goodSalt + "$" + goodKey,
+		"$argon2i$v=19$m=65536,t=3,p=0$" + goodSalt + "$" + goodKey,
+		"$argon2i$v=19$m=65536,t=3,p=9$" + goodSalt + "$" + goodKey,
+		"$argon2i$v=19$x=1,m=65536,t=3,p=4$" + goodSalt + "$" + goodKey,
+		"$argon2i$v=19$m=65536,t=3$" + goodSalt + "$" + goodKey,
+		"$argon2i$v=19$m=1024,t=3,p=4$" + goodSalt + "$" + goodKey,
+		"$argon2i$v=19$m=524288,t=3,p=4$" + goodSalt + "$" + goodKey,
+		"$argon2i$v=19$m=65536,t=9,p=4$" + goodSalt + "$" + goodKey,
+		"$argon2i$v=19$m=65536,t=3,p=4$!!!$" + goodKey,
+		"$argon2i$v=19$m=65536,t=3,p=4$AAAA$" + goodKey,
+		"$argon2i$v=19$m=65536,t=3,p=4$" + goodSalt + "$!!!",
+		"$argon2i$v=19$m=65536,t=3,p=4$" + goodSalt + "$AAAA",
+	}
+	for _, encoded := range cases {
+		if _, _, _, _, _, err := decodeArgon2i(encoded); err == nil {
+			t.Fatalf("decodeArgon2i accepted %q", encoded)
+		}
+	}
+}
+
+func TestArgonCacheSweepsExpiredBeforeEvicting(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0)
+	set := useArgonSet(t, time.Hour, 0)
+	set.maxEntries = 2
+	set.setClock(start)
+
+	var k1, k2, k3 [32]byte
+	k1[0], k2[0], k3[0] = 1, 2, 3
+	set.add(k1)
+	set.setClock(start.Add(30 * time.Minute))
+	set.add(k2)
+	// Advance past k1's expiry while k2 is still valid.
+	set.setClock(start.Add(time.Hour))
+	set.add(k3)
+
+	if set.len() != 2 {
+		t.Fatalf("len = %d, want 2", set.len())
+	}
+	if _, ok := set.expiry(k1); ok {
+		t.Fatal("expired k1 should have been swept on add")
+	}
+	if _, ok := set.expiry(k2); !ok {
+		t.Fatal("live k2 should remain")
+	}
+	if _, ok := set.expiry(k3); !ok {
+		t.Fatal("new k3 should be present")
+	}
+
+	// StopArgonCache stops the currently installed argonCache cleanly.
+	StopArgonCache()
 }

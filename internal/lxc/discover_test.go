@@ -114,3 +114,85 @@ func TestDisambiguateAvoidsExistingSuffixedName(t *testing.T) {
 		t.Fatalf("unexpected names: %+v", got)
 	}
 }
+
+func TestResolveRootHybridAndDirectoryControllers(t *testing.T) {
+	dir := t.TempDir()
+	unified := filepath.Join(dir, "unified")
+	if err := os.MkdirAll(unified, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unified, "cgroup.controllers"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != unified {
+		t.Fatalf("ResolveRoot hybrid = %q, want %q", got, unified)
+	}
+
+	// A directory named cgroup.controllers must not satisfy ResolveRoot.
+	bad := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(bad, "cgroup.controllers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveRoot(bad); err == nil {
+		t.Fatal("ResolveRoot accepted directory named cgroup.controllers")
+	}
+}
+
+func TestScanEdgeCases(t *testing.T) {
+	if _, err := (Discoverer{}).Scan(); err == nil {
+		t.Fatal("Scan with empty root succeeded")
+	}
+
+	root := t.TempDir()
+	// Regular file matching payload prefix must be ignored.
+	if err := os.WriteFile(filepath.Join(root, "lxc.payload.file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Custom payload directory.
+	if err := os.MkdirAll(filepath.Join(root, "custom.app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Unreadable directory is skipped cleanly when unprivileged.
+	noAccess := filepath.Join(root, "unreadable")
+	if err := os.MkdirAll(noAccess, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(noAccess, 0o755) })
+
+	got, err := (Discoverer{Root: root, Prefix: "custom."}).Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("custom scan = %+v, want 1 container", got)
+	}
+	for _, c := range got {
+		if c.Name != "app" {
+			t.Fatalf("name = %q, want app", c.Name)
+		}
+	}
+
+	// Default prefix when Prefix is empty.
+	if err := os.MkdirAll(filepath.Join(root, "lxc.payload.web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err = (Discoverer{Root: root}).Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("default prefix scan = %+v, want 1 container", got)
+	}
+}
+
+func TestChangedUnchanged(t *testing.T) {
+	m := map[uint64]Container{1: {ID: 1, Name: "web"}}
+	added, removed, renamed := Changed(m, map[uint64]Container{1: {ID: 1, Name: "web"}})
+	if len(added) != 0 || len(removed) != 0 || renamed {
+		t.Fatalf("Changed identical = added:%v removed:%v renamed:%v", added, removed, renamed)
+	}
+}

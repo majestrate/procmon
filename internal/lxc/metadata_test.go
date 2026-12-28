@@ -3,11 +3,15 @@
 package lxc
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 )
 
 func TestScanSubcgroupsSkipsNestedPayloads(t *testing.T) {
@@ -287,4 +291,177 @@ func mustIno(t *testing.T, path string) uint64 {
 		t.Fatalf("stat %s missing Stat_t", path)
 	}
 	return st.Ino
+}
+
+func TestScanSubcgroupsEdgeCases(t *testing.T) {
+	if _, err := ScanSubcgroups("", DefaultPrefix); err == nil {
+		t.Fatal("empty containerPath succeeded")
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	got, err := ScanSubcgroups(missing, "")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("missing path = %v, %v", got, err)
+	}
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "cgroup.procs"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	noAccess := filepath.Join(root, "secret.slice")
+	if err := os.MkdirAll(noAccess, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(noAccess, 0o755) })
+
+	got, err = ScanSubcgroups(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[mustIno(t, root)] != "/" {
+		t.Fatalf("root path = %q", got[mustIno(t, root)])
+	}
+}
+
+func TestParseUIDMapEdgeCases(t *testing.T) {
+	// Blank lines and zero-length ranges are skipped.
+	m, err := ParseUIDMap(strings.NewReader("\n   \n0 100000 0\n10 200010 5\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m) != 1 || m[0].Inside != 10 || m[0].Outside != 200010 || m[0].Length != 5 {
+		t.Fatalf("map = %+v", m)
+	}
+
+	for _, bad := range []string{
+		"0 100000\n",
+		"0 100000 10 extra\n",
+		"abc 100000 10\n",
+		"0 abc 10\n",
+		"0 100000 abc\n",
+	} {
+		if _, err := ParseUIDMap(strings.NewReader(bad)); err == nil {
+			t.Fatalf("ParseUIDMap accepted %q", bad)
+		}
+	}
+	if _, err := ParseUIDMap(iotest.ErrReader(errors.New("read failed"))); err == nil {
+		t.Fatal("ParseUIDMap ignored reader error")
+	}
+}
+
+func TestParsePasswdEdgeCases(t *testing.T) {
+	in := strings.Join([]string{
+		"",
+		"   ",
+		"# comment",
+		"short:line",
+		":x:100:100::/:/bin/sh",
+		"baduid:x:notanumber:100::/:/bin/sh",
+		"hugeuid:x:999999999999:100::/:/bin/sh",
+		"alice:x:1000:1000::/home/alice:/bin/sh",
+	}, "\n") + "\n"
+	got, err := ParsePasswd(strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[1000] != "alice" {
+		t.Fatalf("passwd = %+v, want only alice(1000)", got)
+	}
+	if _, err := ParsePasswd(iotest.ErrReader(errors.New("read failed"))); err == nil {
+		t.Fatal("ParsePasswd ignored reader error")
+	}
+}
+
+func TestResolveUsersEdgeCases(t *testing.T) {
+	var nilCU *ContainerUsers
+	if cid, name, ok := nilCU.Lookup(0); ok || cid != 0 || name != "" {
+		t.Fatalf("nil Lookup = (%d, %q, %v)", cid, name, ok)
+	}
+	if _, err := ResolveUsers("", "", ""); err == nil {
+		t.Fatal("empty containerPath succeeded")
+	}
+
+	// Empty container with no PIDs returns fs.ErrNotExist.
+	empty := t.TempDir()
+	if _, err := ResolveUsers(empty, "", t.TempDir()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("empty container err = %v, want ErrNotExist", err)
+	}
+
+	// Container with PIDs whose uid_map cannot be read returns lastErr.
+	noProc := t.TempDir()
+	if err := os.WriteFile(filepath.Join(noProc, "cgroup.procs"), []byte("notapid\n0\n-1\n123\n123\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveUsers(noProc, "", t.TempDir()); err == nil {
+		t.Fatal("expected error when uid_map missing for all PIDs")
+	}
+
+	// Passwd entry outside uid_map is ignored; non-regular passwd (directory) and missing root fail gracefully.
+	tmp := t.TempDir()
+	cg := filepath.Join(tmp, "cg")
+	nested := filepath.Join(cg, "lxc.payload.inner")
+	monitor := filepath.Join(cg, "lxc.monitor.inner")
+	sub := filepath.Join(cg, "sub.slice")
+	for _, d := range []string{nested, monitor, sub} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Nested/monitor PIDs must be skipped.
+	if err := os.WriteFile(filepath.Join(nested, "cgroup.procs"), []byte("900\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(monitor, "cgroup.procs"), []byte("901\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Put 10 PIDs across sub.slice to exercise maxCandidatePIDs stop.
+	var sb strings.Builder
+	for i := 1; i <= 10; i++ {
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(sub, "cgroup.procs"), []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pids, err := findContainerPIDs(cg, DefaultPrefix, maxCandidatePIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pids) != maxCandidatePIDs {
+		t.Fatalf("pids = %v, want %d", pids, maxCandidatePIDs)
+	}
+	// Also test hitting limit directly in root cgroup.procs.
+	if err := os.WriteFile(filepath.Join(cg, "cgroup.procs"), []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pids, err = findContainerPIDs(cg, DefaultPrefix, maxCandidatePIDs)
+	if err != nil || len(pids) != maxCandidatePIDs {
+		t.Fatalf("root pids = %v, err = %v", pids, err)
+	}
+
+	// PID 1 has uid_map but no root dir; PID 2 has etc/passwd as directory; PID 3 has unmapped UID in passwd.
+	proc := filepath.Join(tmp, "proc")
+	for _, pid := range []string{"1", "2", "3"} {
+		if err := os.MkdirAll(filepath.Join(proc, pid), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(proc, pid, "uid_map"), []byte("0 100000 100\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(proc, "2", "root", "etc", "passwd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(proc, "3", "root", "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proc, "3", "root", "etc", "passwd"), []byte("root:x:0:0::/root:/bin/sh\nunmapped:x:500:500::/:/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cu, err := ResolveUsers(cg, "", proc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cu.PasswdErr != nil || len(cu.ByHostUID) != 1 || cu.ByHostUID[100000].Username != "root" {
+		t.Fatalf("cu = %+v", cu)
+	}
 }

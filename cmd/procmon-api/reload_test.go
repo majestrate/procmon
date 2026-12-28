@@ -199,3 +199,143 @@ func get(st *serverState, path string) int {
 	st.handler.ServeHTTP(rr, req)
 	return rr.Code
 }
+
+func TestNewStateErrors(t *testing.T) {
+	dir := t.TempDir()
+	metrics := filepath.Join(dir, "metrics.db")
+	opened, err := store.Open(metrics, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := opened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	base := api.Settings{
+		BaseURL:    "https://procmon.example/procmon",
+		Listen:     filepath.Join(dir, "api.sock"),
+		ListenMode: 0o660,
+		DB:         metrics,
+		ClientsDB:  filepath.Join(dir, "oauth.db"),
+		SigningKey: filepath.Join(dir, "key.pem"),
+		TokenTTL:   time.Hour,
+	}
+
+	// Missing metrics DB.
+	c1 := base
+	c1.DB = filepath.Join(dir, "missing.db")
+	if _, err := newState(c1); err == nil {
+		t.Fatal("newState accepted missing DB")
+	}
+
+	// Unwritable ClientsDB.
+	c2 := base
+	c2.ClientsDB = filepath.Join(blocker, "oauth.db")
+	if _, err := newState(c2); err == nil {
+		t.Fatal("newState accepted bad ClientsDB")
+	}
+
+	// Unreadable SigningKey (directory).
+	c3 := base
+	c3.SigningKey = dir
+	if _, err := newState(c3); err == nil {
+		t.Fatal("newState accepted directory SigningKey")
+	}
+
+	// Invalid TokenTTL fails newHandler.
+	c4 := base
+	c4.TokenTTL = 0
+	if _, err := newState(c4); err == nil {
+		t.Fatal("newState accepted 0 TokenTTL")
+	}
+
+	// Relative Listen fails listen.
+	c5 := base
+	c5.Listen = "relative.sock"
+	if _, err := newState(c5); err == nil {
+		t.Fatal("newState accepted relative Listen")
+	}
+}
+
+func TestReloadSuccessSocketSwapKeySwapAndErrors(t *testing.T) {
+	st := testState(t)
+	dir := t.TempDir()
+
+	// Successful st.reload via TOML file changing socket path, mode, signing key, and base_url.
+	newSock := filepath.Join(dir, "new.sock")
+	oldSock := st.cfg.Listen
+	newKey := filepath.Join(dir, "key2.pem")
+	cfgPath := filepath.Join(dir, "api.toml")
+	body := "base_url = \"https://procmon.example/v2\"\n" +
+		"listen = \"" + newSock + "\"\n" +
+		"listen_mode = \"0600\"\n" +
+		"db = \"" + st.cfg.DB + "\"\n" +
+		"clients_db = \"" + st.cfg.ClientsDB + "\"\n" +
+		"signing_key = \"" + newKey + "\"\n" +
+		"token_ttl = \"30m\"\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.reload(cfgPath)
+	if st.cfg.Listen != newSock || st.cfg.BaseURL != "https://procmon.example/v2" || st.cfg.SigningKey != newKey {
+		t.Fatalf("reload did not apply config: %+v", st.cfg)
+	}
+	if _, err := os.Stat(oldSock); !os.IsNotExist(err) {
+		t.Fatalf("old socket %s was not removed (err=%v)", oldSock, err)
+	}
+	if status := get(st, "/v2/openapi.json"); status != http.StatusOK {
+		t.Fatalf("reloaded prefix status = %d", status)
+	}
+
+	// Mode-only restageSocket succeeds.
+	modeOnly := st.cfg
+	modeOnly.ListenMode = 0o660
+	if err := st.apply(modeOnly); err != nil {
+		t.Fatalf("mode-only apply failed: %v", err)
+	}
+	fi, err := os.Stat(newSock)
+	if err != nil || fi.Mode().Perm() != 0o660 {
+		t.Fatalf("restaged mode = %v, err = %v", fi.Mode().Perm(), err)
+	}
+
+	// apply error paths: bad ClientsDB, bad SigningKey, bad TokenTTL (newHandler error), bad new Listen.
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badClients := st.cfg
+	badClients.ClientsDB = filepath.Join(blocker, "oauth.db")
+	if err := st.apply(badClients); err == nil {
+		t.Fatal("apply accepted bad ClientsDB")
+	}
+
+	badKey := st.cfg
+	badKey.SigningKey = dir
+	if err := st.apply(badKey); err == nil {
+		t.Fatal("apply accepted directory SigningKey")
+	}
+
+	badTTL := st.cfg
+	badTTL.TokenTTL = 0
+	if err := st.apply(badTTL); err == nil {
+		t.Fatal("apply accepted 0 TokenTTL")
+	}
+
+	badListen := st.cfg
+	badListen.Listen = "relative.sock"
+	if err := st.apply(badListen); err == nil {
+		t.Fatal("apply accepted relative Listen")
+	}
+
+	// restageSocket fails when socket path does not exist.
+	missingSock := st.cfg
+	missingSock.Listen = filepath.Join(dir, "gone.sock")
+	missingSock.ListenMode = 0o600
+	if err := restageSocket(st.cfg, missingSock); err == nil {
+		t.Fatal("restageSocket accepted missing socket")
+	}
+}

@@ -207,3 +207,144 @@ func firstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
 	return line
 }
+
+func TestTargetForAndToolchainEnv(t *testing.T) {
+	amd, err := targetFor("amd64")
+	if err != nil || amd.debArch != "amd64" || amd.machine != "x86-64" {
+		t.Fatalf("targetFor(amd64) = %+v, %v", amd, err)
+	}
+	arm, err := targetFor("arm64")
+	if err != nil || arm.debArch != "arm64" || arm.machine != "aarch64" {
+		t.Fatalf("targetFor(arm64) = %+v, %v", arm, err)
+	}
+	if _, err := targetFor("ppc64le"); err == nil {
+		t.Fatal("targetFor(ppc64le) succeeded")
+	}
+
+	t.Setenv("CGO_ENABLED", "1")
+	t.Setenv("GOOS", "darwin")
+	env, err := toolchainEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int{}
+	vals := map[string]string{}
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		seen[k]++
+		vals[k] = v
+	}
+	target, err := currentTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen["CGO_ENABLED"] != 1 || vals["CGO_ENABLED"] != "0" || seen["GOOS"] != 1 || vals["GOOS"] != "linux" || seen["GOARCH"] != 1 || vals["GOARCH"] != target.goarch {
+		t.Fatalf("toolchainEnv overrides: seen=%v vals=%v", seen, vals)
+	}
+}
+
+func TestTemplateErrorsAndWriteHelpers(t *testing.T) {
+	if _, err := executeTemplate("bad.tmpl", "{{", versions()); err == nil {
+		t.Fatal("executeTemplate accepted syntax error")
+	}
+	if _, err := executeTemplate("missing.tmpl", "{{.NoSuchField}}", versions()); err == nil {
+		t.Fatal("executeTemplate accepted missing key")
+	}
+	if err := writeGzip(filepath.Join(t.TempDir(), "no-dir", "out.gz"), []byte("x")); err == nil {
+		t.Fatal("writeGzip succeeded in missing directory")
+	}
+
+	if err := runCmd(os.Environ(), "true"); err != nil {
+		t.Fatalf("runCmd(true) = %v", err)
+	}
+	if err := runCmd(os.Environ(), "false"); err == nil {
+		t.Fatal("runCmd(false) succeeded")
+	}
+}
+
+func TestWriteChangelogManPagesAndEnsureBPFInTempDir(t *testing.T) {
+	root, err := moduleRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing BPF object fails ensureBPFObject.
+	if err := ensureBPFObject(); err == nil {
+		t.Fatal("ensureBPFObject succeeded when file missing")
+	}
+	target, err := currentTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(target.bpf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target.bpf, []byte("elf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureBPFObject(); err != nil {
+		t.Fatalf("ensureBPFObject failed when file present: %v", err)
+	}
+
+	// Missing templates fail writeChangelog and writeManPage.
+	if err := writeChangelog(); err == nil {
+		t.Fatal("writeChangelog succeeded without template")
+	}
+	if err := writeManPage(); err == nil {
+		t.Fatal("writeManPage succeeded without templates")
+	}
+
+	// Copy real templates into tmp and verify writeChangelog and writeManPage succeed.
+	if err := os.MkdirAll("dist", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(changelogTemplate), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	clSrc, err := os.ReadFile(filepath.Join(root, changelogTemplate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(changelogTemplate, clSrc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeChangelog(); err != nil {
+		t.Fatalf("writeChangelog failed: %v", err)
+	}
+	if _, err := os.Stat("dist/changelog.yaml"); err != nil {
+		t.Fatalf("dist/changelog.yaml missing: %v", err)
+	}
+
+	for _, page := range manPages {
+		if err := os.MkdirAll(filepath.Dir(page.template), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		src, err := os.ReadFile(filepath.Join(root, page.template))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(page.template, src, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeManPage(); err != nil {
+		t.Fatalf("writeManPage failed: %v", err)
+	}
+	for _, page := range manPages {
+		if _, err := os.Stat(page.file); err != nil {
+			t.Fatalf("%s missing: %v", page.file, err)
+		}
+		if _, err := os.Stat(page.gzip); err != nil {
+			t.Fatalf("%s missing: %v", page.gzip, err)
+		}
+	}
+}
