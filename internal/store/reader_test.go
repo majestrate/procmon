@@ -1096,3 +1096,68 @@ func TestReaderPaginationOffsets(t *testing.T) {
 		t.Fatal("FlushesPage accepted negative offset")
 	}
 }
+
+func TestReaderPaginationTieBreakers(t *testing.T) {
+	path := t.TempDir() + "/ties.db"
+	w, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_700_000_000, 0).UTC()
+	// Two flushes with identical window_end must paginate deterministically by id DESC.
+	if err := w.Write(t0, t0, []Sample{{
+		Container: "web", CgroupID: 1, Pid: 10, Tid: 10, Ppid: 1, Uid: 0, Comm: "app", CgroupPath: "",
+		SyscallNr: 0, SyscallName: "read", Calls: 5,
+	}}, FlushMeta{ContainerCount: 1, Dropped: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(t0, t0, nil, FlushMeta{ContainerCount: 1, Dropped: 2}); err != nil {
+		t.Fatal(err)
+	}
+	// Migrated-style NULL cgroup_path row with identical thread tuple and call count.
+	var nullID int64
+	if err := w.db.QueryRow(`INSERT INTO pid_comm (pid, tid, ppid, uid, comm, cgroup_path) VALUES (10, 10, 1, 0, 'app', NULL) RETURNING id`).Scan(&nullID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.db.Exec(`INSERT INTO syscall_stats (window_start, window_end, container, cgroup_id, pid_comm_id, syscall_nr, syscall_name, calls, errors, total_ns) VALUES (?, ?, 'web', 1, ?, 0, 'read', 5, 0, 10)`, t0.UnixNano(), t0.UnixNano(), nullID); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := context.Background()
+
+	// Flushes with equal window_end come out in reverse insertion (id DESC) order without temp B-tree.
+	p1, err := r.FlushesPage(ctx, time.Time{}, time.Time{}, 1, 0)
+	if err != nil || len(p1) != 1 || p1[0].Dropped != 2 {
+		t.Fatalf("flushes page 1 = %+v, %v", p1, err)
+	}
+	p2, err := r.FlushesPage(ctx, time.Time{}, time.Time{}, 1, 1)
+	if err != nil || len(p2) != 1 || p2[0].Dropped != 1 {
+		t.Fatalf("flushes page 2 = %+v, %v", p2, err)
+	}
+	assertQueryPlan(t, r,
+		`SELECT window_start, window_end, container_count, row_count, calls, errors, dropped, walks FROM collector_flushes WHERE window_end >= ? AND window_end <= ? ORDER BY window_end DESC, id DESC LIMIT ? OFFSET ?`,
+		[]any{int64(0), int64(9), 10, 0},
+		[]string{"SEARCH collector_flushes USING INDEX idx_collector_flushes_window_end"},
+		[]string{"USE TEMP B-TREE FOR ORDER BY"})
+
+	// Tied syscall_stats rows paginate cleanly without duplication.
+	s1, err := r.SyscallStats(ctx, StatsFilter{Container: "web", Limit: 1, Offset: 0})
+	if err != nil || len(s1) != 1 {
+		t.Fatalf("stats page 1 = %+v, %v", s1, err)
+	}
+	s2, err := r.SyscallStats(ctx, StatsFilter{Container: "web", Limit: 1, Offset: 1})
+	if err != nil || len(s2) != 1 {
+		t.Fatalf("stats page 2 = %+v, %v", s2, err)
+	}
+	if s1[0].TotalNs == s2[0].TotalNs {
+		t.Fatalf("tied stats pages duplicated row: page1=%+v page2=%+v", s1[0], s2[0])
+	}
+}
