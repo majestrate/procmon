@@ -2,7 +2,22 @@
 # version and Debian revision. Older entries keep the version they
 # were released as.
 - semver: "{{.DebianVersion}}"
-  date: "2026-12-23T18:55:00Z"
+  date: "2026-12-28T01:04:59Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Make the Debian revision settable at build time, bump it from .release via make bump, and set CI RELEASE from the GitHub run number or tag attempt."
+    - note: "Stamp branch package versions with the current branch name instead of a hardcoded dev suffix."
+    - note: "Harden container metadata lookup: reject non-regular /etc/passwd via O_NONBLOCK open, prefer payload root/init.scope PIDs, fall back across candidate PIDs on passwd errors, guard UID map overflow, avoid disambiguation name collisions, retry nameless users, preserve cached usernames on transient errors, and prune persistedUsers on container removal or retention."
+    - note: "Fix store fork scoping, NULL/empty cgroup_path coalescing (migration 00007), window_end timestamp clamping outside int64 nanoseconds, syscall_nr bounds checks, negative retain rejection, deterministic query ordering, and container_users retention pruning."
+    - note: "Fix procmon-api SIGHUP reload use-after-close via refcounted handler generations, stop argon cache after HTTP shutdown, harden unix socket creation and stale-socket checks, preserve socket owner when clearing listen_group, tighten OpenAPI schemas/responses, and harden OAuth signing key creation, oauth.db permissions, base_url validation, and bounded sliding argon2 cache."
+    - note: "Fix eBPF drop/inflight accounting in trace_enter and align bpf2go to v0.22.0."
+    - note: "Close gzip writer before syncing man pages, check output file close errors in cmd/build, switch procmon.service to Type=notify with READY=1, run systemd-tmpfiles before starting procmon.target in postinst, and sync copyright and man page docs."
+- semver: "0.5.0-1"
+  date: "2026-12-23T21:01:34Z"
   packager: "Jeff Becker <jeff@lokinet.io>"
   deb:
     urgency: medium
@@ -14,8 +29,6 @@
     - note: "Record container-relative cgroup paths (systemd slices/units, filterable via cgroup_path) and best-effort container_uid/username metadata from /proc/<pid>/uid_map and /proc/<pid>/root/etc/passwd."
     - note: "Optimize SQLite indexes, fork and container-scoped queries, and write path."
     - note: "Validate eBPF support and tracepoint attach on daemon startup and fail fast if unavailable."
-    - note: "Make the Debian revision settable at build time, bump it from .release via make bump, and set CI RELEASE from the GitHub run number or tag attempt."
-    - note: "Stamp branch package versions with the current branch name instead of a hardcoded dev suffix."
 - semver: "0.4.2-1"
   date: "2026-12-07T23:53:37Z"
   packager: "Jeff Becker <jeff@lokinet.io>"

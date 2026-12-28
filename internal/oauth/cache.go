@@ -17,26 +17,30 @@ const (
 	// also treats an expired entry as absent, so this only reclaims entries
 	// that nobody asks for.
 	argonCachePurge = time.Minute
+	// argonCacheMaxEntries bounds memory usage across client churn.
+	argonCacheMaxEntries = 10000
 )
 
 // argonSet is a decaying set of successful secret and hash digests.
 // The secret itself is not retained. A removed or replaced client misses
 // because the stored hash is part of the digest.
 type argonSet struct {
-	mu       sync.Mutex
-	ttl      time.Duration
-	items    map[[32]byte]time.Time
-	clock    time.Time
-	done     chan struct{}
-	stopped  chan struct{}
-	stopOnce sync.Once
+	mu         sync.Mutex
+	ttl        time.Duration
+	maxEntries int
+	items      map[[32]byte]time.Time
+	clock      time.Time
+	done       chan struct{}
+	stopped    chan struct{}
+	stopOnce   sync.Once
 }
 
 func newArgonSet(ttl, purgeEvery time.Duration) *argonSet {
 	s := &argonSet{
-		ttl:   ttl,
-		items: make(map[[32]byte]time.Time),
-		done:  make(chan struct{}),
+		ttl:        ttl,
+		maxEntries: argonCacheMaxEntries,
+		items:      make(map[[32]byte]time.Time),
+		done:       make(chan struct{}),
 	}
 	if purgeEvery > 0 {
 		s.stopped = make(chan struct{})
@@ -123,19 +127,46 @@ func (s *argonSet) has(key [32]byte) bool {
 func (s *argonSet) add(key [32]byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.items[key] = s.current().Add(s.ttl)
+	now := s.current()
+	if _, exists := s.items[key]; !exists && s.maxEntries > 0 && len(s.items) >= s.maxEntries {
+		for k, exp := range s.items {
+			if !exp.After(now) {
+				delete(s.items, k)
+			}
+		}
+		if len(s.items) >= s.maxEntries {
+			var oldestKey [32]byte
+			var oldestExp time.Time
+			first := true
+			for k, exp := range s.items {
+				if first || exp.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = exp
+					first = false
+				}
+			}
+			if !first {
+				delete(s.items, oldestKey)
+			}
+		}
+	}
+	s.items[key] = now.Add(s.ttl)
 }
 
-// keepalive extends a live entry's deadline by extra.
+// keepalive slides a live entry's deadline to now+extra without shrinking an
+// existing later deadline or accumulating TTL past now+extra.
 // An absent or already expired entry is left unchanged, as is a non-positive extra.
 func (s *argonSet) keepalive(key [32]byte, extra time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.current()
 	exp, ok := s.items[key]
-	if !ok || extra <= 0 || !exp.After(s.current()) {
+	if !ok || extra <= 0 || !exp.After(now) {
 		return
 	}
-	s.items[key] = exp.Add(extra)
+	if next := now.Add(extra); next.After(exp) {
+		s.items[key] = next
+	}
 }
 
 func (s *argonSet) purge() {

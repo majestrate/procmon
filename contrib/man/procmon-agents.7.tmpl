@@ -136,16 +136,16 @@ Reader statements for
 .B table_exists
 is prepared first.
 The other statements are prepared after
-.B syscall_stats
+.B syscall_stats ,
+.B pid_comm ,
 and
-.B pid_comm
+.B container_users
 are present, so a new metrics query can name those tables.
 .B syscall_stats ,
 .B processes ,
 .B uids ,
-.B forks ,
 and
-.B flushes
+.B forks
 have container-scoped variants where an index leads with
 .B container
 so SQLite searches that index directly instead of scanning across containers.

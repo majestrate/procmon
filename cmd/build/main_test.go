@@ -1,6 +1,8 @@
 package main
 
 import (
+	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -171,6 +173,33 @@ func TestRenderChangelogKeepsHistory(t *testing.T) {
 func TestRenderChangelogRequiresToken(t *testing.T) {
 	if _, err := renderChangelog("semver: \"1.0.0\"\n", versions()); err == nil {
 		t.Fatal("expected an error when the semver action is absent")
+	}
+}
+
+func TestWriteGzipValidStream(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "page.8.gz")
+	want := "hello procmon manual page\n"
+	if err := writeGzip(path, []byte(want)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := zr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("decompressed = %q, want %q", got, want)
 	}
 }
 

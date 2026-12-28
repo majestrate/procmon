@@ -106,21 +106,37 @@ func (d Discoverer) Scan() (map[uint64]Container, error) {
 }
 
 // Two payloads can theoretically share a leaf name. The lower cgroup id
-// keeps the bare name; the other is suffixed with its id.
+// keeps the bare name; the other is suffixed with its id (and a counter if
+// that suffixed name is already taken).
 func disambiguate(in map[uint64]Container) map[uint64]Container {
 	ids := make([]uint64, 0, len(in))
 	for id := range in {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	seen := make(map[string]struct{}, len(ids))
+	used := make(map[string]struct{}, len(ids))
 	out := make(map[uint64]Container, len(ids))
+	var collisions []uint64
 	for _, id := range ids {
 		c := in[id]
-		if _, dup := seen[c.Name]; dup {
-			c.Name = fmt.Sprintf("%s#%d", c.Name, id)
+		if _, dup := used[c.Name]; dup {
+			collisions = append(collisions, id)
+			continue
 		}
-		seen[c.Name] = struct{}{}
+		used[c.Name] = struct{}{}
+		out[id] = c
+	}
+	for _, id := range collisions {
+		c := in[id]
+		name := fmt.Sprintf("%s#%d", c.Name, id)
+		for n := 1; ; n++ {
+			if _, dup := used[name]; !dup {
+				break
+			}
+			name = fmt.Sprintf("%s#%d#%d", c.Name, id, n)
+		}
+		c.Name = name
+		used[name] = struct{}{}
 		out[id] = c
 	}
 	return out

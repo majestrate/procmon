@@ -586,43 +586,72 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // and must include owner read and write. A stale socket file is removed when
 // nothing is accepting on it.
 func ListenUnix(path string, mode os.FileMode) (net.Listener, error) {
+	return ListenUnixWithGroup(path, mode, "")
+}
+
+// ListenUnixWithGroup listens on an absolute unix socket path, setting group
+// ownership and mode inside a private temporary directory before publishing the
+// socket at path so callers never observe permissive umask or wrong-group state.
+func ListenUnixWithGroup(path string, mode os.FileMode, group string) (net.Listener, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("listen path must be an absolute unix socket path")
 	}
 	if mode&^0o777 != 0 || mode&0o600 != 0o600 {
 		return nil, fmt.Errorf("listen mode must include owner read and write")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
 	if err := removeStaleSocket(path); err != nil {
 		return nil, err
 	}
-	ln, err := net.Listen("unix", path)
+	tmpDir, err := os.MkdirTemp(dir, ".procmon-sock-*")
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(path, mode); err != nil {
-		ln.Close()
-		_ = os.Remove(path)
+	defer os.RemoveAll(tmpDir)
+	tmpSock := filepath.Join(tmpDir, "api.sock")
+	ln, err := net.Listen("unix", tmpSock)
+	if err != nil {
 		return nil, err
 	}
+	if uln, ok := ln.(*net.UnixListener); ok {
+		uln.SetUnlinkOnClose(false)
+	}
 	if ln.Addr().Network() != "unix" {
-		ln.Close()
-		_ = os.Remove(path)
+		_ = ln.Close()
 		return nil, fmt.Errorf("listener network is %s", ln.Addr().Network())
+	}
+	if group != "" {
+		if err := SetSocketGroup(tmpSock, group); err != nil {
+			_ = ln.Close()
+			return nil, err
+		}
+	}
+	if err := os.Chmod(tmpSock, mode); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	if err := os.Link(tmpSock, path); err != nil {
+		_ = ln.Close()
+		return nil, err
 	}
 	return ln, nil
 }
 
 func removeStaleSocket(path string) error {
-	if _, err := os.Stat(path); err != nil {
+	fi, err := os.Lstat(path)
+	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	c, err := net.Dial("unix", path)
+	if fi.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("%s exists and is not a unix socket", path)
+	}
+	c, err := net.DialTimeout("unix", path, time.Second)
 	if err == nil {
 		c.Close()
 		return fmt.Errorf("%s is already in use", path)

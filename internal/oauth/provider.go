@@ -116,7 +116,7 @@ type Base struct {
 // A path is the URL prefix served in front of the TLS terminator.
 func ParseBaseURL(raw string) (Base, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return Base{}, fmt.Errorf("base_url must be an https URL")
 	}
 	prefix, err := cleanPrefix(u.Path)
@@ -137,7 +137,7 @@ func cleanPrefix(path string) (string, error) {
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	for _, part := range parts {
-		if part == "" || part == "." || part == ".." {
+		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, "{}") {
 			return "", fmt.Errorf("base_url path is invalid")
 		}
 	}
@@ -219,7 +219,7 @@ func (p *Provider) serveMetadata(w http.ResponseWriter, r *http.Request) {
 		"jwks_uri":                              p.issuer + "/oauth/jwks",
 		"grant_types_supported":                 []string{"client_credentials"},
 		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post"},
-		"response_types_supported":              []string{"token"},
+		"response_types_supported":              []string{},
 	})
 }
 
@@ -453,20 +453,29 @@ func LoadOrCreateKey(path string) (*rsa.PrivateKey, bool, error) {
 }
 
 func writeNewFile(path string, body []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(path), ".oauth-key-*")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
 	if err := f.Chmod(0o600); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	_, werr := f.Write(body)
+	serr := f.Sync()
 	cerr := f.Close()
 	if werr != nil {
 		return werr
 	}
-	return cerr
+	if serr != nil {
+		return serr
+	}
+	if cerr != nil {
+		return cerr
+	}
+	return os.Link(tmp, path)
 }
 
 func parseKey(b []byte) (*rsa.PrivateKey, error) {

@@ -290,8 +290,8 @@ INSERT INTO syscall_stats (
 	if err := s.db.QueryRow(`SELECT MAX(version_id) FROM goose_db_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 6 {
-		t.Fatalf("goose version = %d, want 6", version)
+	if version != 7 {
+		t.Fatalf("goose version = %d, want 7", version)
 	}
 	var commCol int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('syscall_stats') WHERE name = 'comm'`).Scan(&commCol); err != nil {
@@ -617,6 +617,67 @@ func TestOpenPreparesWriteQueries(t *testing.T) {
 	}
 	if mode != "wal" || fk != 1 || busy != 5000 || syncMode != 1 {
 		t.Fatalf("journal_mode=%s foreign_keys=%d busy_timeout=%d synchronous=%d", mode, fk, busy, syncMode)
+	}
+}
+
+func TestNegativeRetainRejected(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	if _, err := Open(path, -time.Second); err == nil {
+		t.Fatal("Open accepted negative retain")
+	}
+	s, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SetRetain(-time.Second); err == nil {
+		t.Fatal("SetRetain accepted negative retain")
+	}
+}
+
+func TestRetentionPrunesStaleContainerUsers(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	s, err := Open(path, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	base := time.Unix(1_700_000_000, 0).UTC()
+	cid0, cid33 := uint32(0), uint32(33)
+	rootName, wwwName := "root", "www-data"
+	if err := s.UpsertContainerUsers([]ContainerUser{
+		{Container: "gone", Uid: 100000, ContainerUid: &cid0, Username: &rootName},
+		{Container: "live", Uid: 100033, ContainerUid: &cid33, Username: &wwwName},
+	}, base); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Write(base, base, []Sample{
+		{Container: "gone", CgroupID: 1, Pid: 10, Tid: 10, Ppid: 1, Uid: 100000, Comm: "init", SyscallNr: 0, SyscallName: "read", Calls: 1},
+	}, FlushMeta{ContainerCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	later := base.Add(2 * time.Hour)
+	if err := s.Write(later.Add(-time.Second), later, []Sample{
+		{Container: "live", CgroupID: 2, Pid: 20, Tid: 20, Ppid: 1, Uid: 100033, Comm: "nginx", SyscallNr: 0, SyscallName: "read", Calls: 1},
+	}, FlushMeta{ContainerCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	pruned := s.DrainPrunedUsers()
+	if len(pruned) != 1 || pruned[0].Container != "gone" || pruned[0].Uid != 100000 {
+		t.Fatalf("pruned = %+v, want [{gone 100000}]", pruned)
+	}
+	if again := s.DrainPrunedUsers(); len(again) != 0 {
+		t.Fatalf("second DrainPrunedUsers = %+v, want empty", again)
+	}
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM container_users WHERE container = 'live' AND uid = 100033`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("live container_users count = %d, want 1", count)
 	}
 }
 

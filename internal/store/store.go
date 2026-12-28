@@ -57,11 +57,18 @@ type FlushMeta struct {
 	Walks          uint64
 }
 
+// ContainerUserKey identifies one (container, host uid) entry in container_users.
+type ContainerUserKey struct {
+	Container string
+	Uid       uint32
+}
+
 // Store is a single-writer SQLite database.
 type Store struct {
-	db     *sql.DB
-	retain time.Duration
-	stmts  sqlstmt.Set
+	db          *sql.DB
+	retain      time.Duration
+	stmts       sqlstmt.Set
+	prunedUsers []ContainerUserKey
 }
 
 // Open creates the database and its parent directory.
@@ -69,6 +76,9 @@ type Store struct {
 func Open(path string, retain time.Duration) (*Store, error) {
 	if path == "" {
 		return nil, fmt.Errorf("database path is empty")
+	}
+	if retain < 0 {
+		return nil, fmt.Errorf("retain must be zero or positive")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, err
@@ -176,40 +186,82 @@ func (s *Store) Write(windowStart, windowEnd time.Time, samples []Sample, meta F
 		return err
 	}
 
+	var pruned []ContainerUserKey
 	if s.retain > 0 {
 		cutoff := windowEnd.Add(-s.retain).UnixNano()
-		if err := s.execRetention(tx, cutoff); err != nil {
+		var err error
+		pruned, err = s.execRetention(tx, cutoff)
+		if err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if len(pruned) > 0 {
+		s.prunedUsers = append(s.prunedUsers, pruned...)
+	}
+	return nil
 }
 
-func (s *Store) execRetention(tx *sql.Tx, cutoff int64) error {
+// DrainPrunedUsers returns and clears container_users entries removed by
+// retention since the previous call.
+func (s *Store) DrainPrunedUsers() []ContainerUserKey {
+	if len(s.prunedUsers) == 0 {
+		return nil
+	}
+	out := s.prunedUsers
+	s.prunedUsers = nil
+	return out
+}
+
+func (s *Store) execRetention(tx *sql.Tx, cutoff int64) ([]ContainerUserKey, error) {
 	deleteStats, err := s.stmts.Get("delete_syscall_stats")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	deleteNames, err := s.stmts.Get("delete_pid_comm")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	deleteFlushes, err := s.stmts.Get("delete_flushes")
 	if err != nil {
-		return err
+		return nil, err
+	}
+	deleteUsers, err := s.stmts.Get("delete_container_users")
+	if err != nil {
+		return nil, err
 	}
 	res, err := tx.Stmt(deleteStats).Exec(cutoff)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Only scan pid_comm for orphans when syscall_stats actually shed rows.
 	if n, err := res.RowsAffected(); err != nil || n > 0 {
 		if _, err := tx.Stmt(deleteNames).Exec(); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	_, err = tx.Stmt(deleteFlushes).Exec(cutoff)
-	return err
+	if _, err := tx.Stmt(deleteFlushes).Exec(cutoff); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Stmt(deleteUsers).Query(cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pruned []ContainerUserKey
+	for rows.Next() {
+		var container string
+		var uid int64
+		if err := rows.Scan(&container, &uid); err != nil {
+			return nil, err
+		}
+		if uid >= 0 && uid <= 0xffffffff {
+			pruned = append(pruned, ContainerUserKey{Container: container, Uid: uint32(uid)})
+		}
+	}
+	return pruned, rows.Err()
 }
 
 type pidCommKey struct {
@@ -281,8 +333,12 @@ func (s *Store) UpsertContainerUsers(users []ContainerUser, updatedAt time.Time)
 
 // SetRetain changes how long flushed rows are kept. Zero keeps every row.
 // The next successful write applies it.
-func (s *Store) SetRetain(retain time.Duration) {
+func (s *Store) SetRetain(retain time.Duration) error {
+	if retain < 0 {
+		return fmt.Errorf("retain must be zero or positive")
+	}
 	s.retain = retain
+	return nil
 }
 
 // Vacuum rewrites the database so pages freed by retention are returned to

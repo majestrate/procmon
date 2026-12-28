@@ -31,27 +31,48 @@ type serverState struct {
 	handler *swapHandler
 	ln      net.Listener
 
-	mu      sync.Mutex
-	current net.Listener
-	errCh   chan error
+	mu       sync.Mutex
+	current  net.Listener
+	errCh    chan error
+	retiring sync.WaitGroup
+}
+
+type handlerGen struct {
+	h  http.Handler
+	wg sync.WaitGroup
 }
 
 type swapHandler struct {
-	mu sync.RWMutex
-	h  http.Handler
+	mu  sync.Mutex
+	cur *handlerGen
+}
+
+func newSwapHandler(h http.Handler) *swapHandler {
+	return &swapHandler{cur: &handlerGen{h: h}}
 }
 
 func (s *swapHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
-	h := s.h
-	s.mu.RUnlock()
-	h.ServeHTTP(w, r)
+	s.mu.Lock()
+	g := s.cur
+	g.wg.Add(1)
+	s.mu.Unlock()
+	defer g.wg.Done()
+	g.h.ServeHTTP(w, r)
 }
 
-func (s *swapHandler) swap(h http.Handler) {
+func (s *swapHandler) swap(h http.Handler) *handlerGen {
 	s.mu.Lock()
-	s.h = h
+	old := s.cur
+	s.cur = &handlerGen{h: h}
 	s.mu.Unlock()
+	return old
+}
+
+func (s *swapHandler) current() http.Handler {
+	s.mu.Lock()
+	h := s.cur.h
+	s.mu.Unlock()
+	return h
 }
 
 func serve(cfg api.Settings, configPath string) error {
@@ -79,10 +100,10 @@ func serve(cfg api.Settings, configPath string) error {
 	for {
 		select {
 		case <-ctx.Done():
-			oauth.StopArgonCache()
 			shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			err := st.httpSrv.Shutdown(shut)
 			cancel()
+			oauth.StopArgonCache()
 			return err
 		case <-hup:
 			st.reload(configPath)
@@ -126,7 +147,7 @@ func newState(cfg api.Settings) (*serverState, error) {
 		db.Close()
 		return nil, err
 	}
-	swap := &swapHandler{h: handler}
+	swap := newSwapHandler(handler)
 	st := &serverState{
 		cfg:     cfg,
 		db:      db,
@@ -150,6 +171,7 @@ func (st *serverState) close() {
 		st.ln.Close()
 		_ = os.Remove(st.cfg.Listen)
 	}
+	st.retiring.Wait()
 	if st.clients != nil {
 		st.clients.Close()
 	}
@@ -241,16 +263,29 @@ func (st *serverState) apply(next api.Settings) error {
 	}
 
 	setLogLevel(next.Debug)
-	st.handler.swap(handler)
+	oldGen := st.handler.swap(handler)
+	var oldDB *store.Reader
 	if openedDB != nil {
-		old := st.db
+		oldDB = st.db
 		st.db = openedDB
-		old.Close()
 	}
+	var oldClients *oauth.Clients
 	if openedClients != nil {
-		old := st.clients
+		oldClients = st.clients
 		st.clients = openedClients
-		old.Close()
+	}
+	if oldDB != nil || oldClients != nil {
+		st.retiring.Add(1)
+		go func() {
+			defer st.retiring.Done()
+			oldGen.wg.Wait()
+			if oldClients != nil {
+				oldClients.Close()
+			}
+			if oldDB != nil {
+				oldDB.Close()
+			}
+		}()
 	}
 	oldListen := st.cfg.Listen
 	st.key = key
@@ -301,19 +336,7 @@ func newHandler(cfg api.Settings, db *store.Reader, clients *oauth.Clients, key 
 }
 
 func listen(cfg api.Settings) (net.Listener, error) {
-	ln, err := api.ListenUnix(cfg.Listen, cfg.ListenMode)
-	if err != nil {
-		return nil, err
-	}
-	if cfg.ListenGroup == "" {
-		return ln, nil
-	}
-	if err := api.SetSocketGroup(cfg.Listen, cfg.ListenGroup); err != nil {
-		ln.Close()
-		_ = os.Remove(cfg.Listen)
-		return nil, err
-	}
-	return ln, nil
+	return api.ListenUnixWithGroup(cfg.Listen, cfg.ListenMode, cfg.ListenGroup)
 }
 
 // restageSocket applies mode and group changes to the socket already in use.
@@ -340,7 +363,7 @@ func restageSocket(prev, next api.Settings) error {
 
 func setSocketGroup(path, group string) error {
 	if group == "" {
-		return os.Chown(path, 0, 0)
+		return os.Chown(path, -1, os.Getegid())
 	}
 	return api.SetSocketGroup(path, group)
 }

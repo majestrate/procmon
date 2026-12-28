@@ -31,6 +31,7 @@ var writerPragmas = []string{
 
 // writeQueries is the statement set prepared by Open.
 var writeQueries = []string{
+	"delete_container_users",
 	"delete_flushes",
 	"delete_pid_comm",
 	"delete_syscall_stats",

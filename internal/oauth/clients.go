@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -60,6 +61,19 @@ func OpenClients(path string) (*Clients, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, err
 	}
+	// Create the database file with 0600 before SQLite opens it so it is never
+	// briefly world- or group-readable under a permissive process umask.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", clientDSN(path))
 	if err != nil {
 		return nil, err
@@ -75,7 +89,10 @@ func OpenClients(path string) (*Clients, error) {
 		return nil, err
 	}
 	c := &Clients{path: path, db: db, stmts: stmts}
-	c.chmod()
+	if err := c.chmod(); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -115,7 +132,9 @@ func (c *Clients) Add(id string) (clientID, secret string, err error) {
 		}
 		return "", "", err
 	}
-	c.chmod()
+	if err := c.chmod(); err != nil {
+		slog.Warn("chmod clients database", "err", err)
+	}
 	return id, secret, nil
 }
 
@@ -136,7 +155,9 @@ func (c *Clients) Remove(id string) error {
 	if n == 0 {
 		return fmt.Errorf("client %q not found", id)
 	}
-	c.chmod()
+	if err := c.chmod(); err != nil {
+		slog.Warn("chmod clients database", "err", err)
+	}
 	return nil
 }
 
@@ -200,12 +221,21 @@ func (c *Clients) Exists(id string) (bool, error) {
 	return n == 1, nil
 }
 
-func (c *Clients) chmod() {
+func (c *Clients) chmod() error {
+	var errs []error
 	for _, name := range []string{c.path, c.path + "-wal", c.path + "-shm"} {
-		if _, err := os.Stat(name); err == nil {
-			_ = os.Chmod(name, 0o600)
+		if _, err := os.Stat(name); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			errs = append(errs, err)
+			continue
+		}
+		if err := os.Chmod(name, 0o600); err != nil {
+			errs = append(errs, err)
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // argon2Key is replaceable so tests can avoid the real memory-hard work.

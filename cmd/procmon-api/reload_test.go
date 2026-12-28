@@ -3,10 +3,12 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,7 +26,7 @@ func TestReloadSkipsInvalidConfig(t *testing.T) {
 		"ttl.toml":      "base_url = \"https://procmon.example/procmon\"\ntoken_ttl = \"0s\"\n",
 	}
 	before := st.cfg
-	handler := st.handler.h
+	handler := st.handler.current()
 	for name, body := range cases {
 		path := filepath.Join(dir, name)
 		if body != "" {
@@ -33,7 +35,7 @@ func TestReloadSkipsInvalidConfig(t *testing.T) {
 			}
 		}
 		st.reload(path)
-		if st.cfg != before || st.handler.h != handler {
+		if st.cfg != before || st.handler.current() != handler {
 			t.Fatalf("%s changed running config: %+v", name, st.cfg)
 		}
 	}
@@ -85,6 +87,81 @@ func TestApplyKeepsRunningConfig(t *testing.T) {
 	}
 	if status := get(st, "/audit/openapi.json"); status != http.StatusOK {
 		t.Fatalf("new prefix status = %d", status)
+	}
+}
+
+func TestReloadWaitsForInFlightBeforeClosingDB(t *testing.T) {
+	st := testState(t)
+	oldDB := st.db
+
+	// Hold an in-flight request open inside the original handler generation.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	oldGen := st.handler.swap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		_, err := oldDB.Flushes(r.Context(), time.Time{}, time.Time{}, 1)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	_ = oldGen
+
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		st.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/procmon/v1/flushes", nil))
+	}()
+	<-entered
+
+	// Swap to a fresh metrics DB and clients DB while the request is in flight.
+	dir2 := t.TempDir()
+	metrics2 := filepath.Join(dir2, "metrics2.db")
+	w, err := store.Open(metrics2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next := st.cfg
+	next.DB = metrics2
+	next.ClientsDB = filepath.Join(dir2, "oauth2.db")
+	if err := st.apply(next); err != nil {
+		t.Fatal(err)
+	}
+	// Query should still succeed against oldDB because apply waits for in-flight requests.
+	close(release)
+	<-done
+	if rec.Code != http.StatusOK {
+		t.Fatalf("in-flight request failed after reload: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	st.retiring.Wait()
+	if _, err := oldDB.Flushes(context.Background(), time.Time{}, time.Time{}, 1); err == nil {
+		t.Fatal("old DB was not closed after in-flight request completed")
+	}
+}
+
+func TestSetSocketGroupEmptyPreservesOwner(t *testing.T) {
+	st := testState(t)
+	before, err := os.Stat(st.cfg.Listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := setSocketGroup(st.cfg.Listen, ""); err != nil {
+		t.Fatalf("setSocketGroup empty failed: %v", err)
+	}
+	after, err := os.Stat(st.cfg.Listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bstat := before.Sys().(*syscall.Stat_t)
+	astat := after.Sys().(*syscall.Stat_t)
+	if astat.Uid != bstat.Uid || astat.Gid != uint32(os.Getegid()) {
+		t.Fatalf("socket uid:gid = %d:%d, want %d:%d", astat.Uid, astat.Gid, bstat.Uid, os.Getegid())
 	}
 }
 

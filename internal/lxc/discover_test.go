@@ -96,3 +96,21 @@ func TestResolveRootRejectsPlainDir(t *testing.T) {
 		t.Fatal("expected an error for a directory that is not cgroup v2")
 	}
 }
+
+func TestDisambiguateAvoidsExistingSuffixedName(t *testing.T) {
+	got := disambiguate(map[uint64]Container{
+		10: {ID: 10, Name: "web"},
+		20: {ID: 20, Name: "web"},
+		30: {ID: 30, Name: "web#20"},
+	})
+	seen := make(map[string]uint64, len(got))
+	for id, c := range got {
+		if prev, dup := seen[c.Name]; dup {
+			t.Fatalf("duplicate disambiguated name %q for ids %d and %d", c.Name, prev, id)
+		}
+		seen[c.Name] = id
+	}
+	if got[10].Name != "web" || got[30].Name != "web#20" || got[20].Name == "web#20" {
+		t.Fatalf("unexpected names: %+v", got)
+	}
+}

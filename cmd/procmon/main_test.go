@@ -4,10 +4,12 @@ package main
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/majestrate/procmon/internal/bpf"
 )
@@ -75,5 +77,28 @@ func TestStartupFailsUnprivilegedRealEBPF(t *testing.T) {
 	}
 	if _, statErr := os.Stat(dbPath); !os.IsNotExist(statErr) {
 		t.Fatalf("database %s should not be created when eBPF check fails", dbPath)
+	}
+}
+
+func TestNotifyReadySendsDatagram(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "notify.sock")
+	addr := &net.UnixAddr{Name: sockPath, Net: "unixgram"}
+	conn, err := net.ListenUnixgram("unixgram", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	t.Setenv("NOTIFY_SOCKET", sockPath)
+	notifyReady()
+
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 32)
+	n, err := conn.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(buf[:n]) != "READY=1" {
+		t.Fatalf("notify payload = %q, want READY=1", buf[:n])
 	}
 }

@@ -25,7 +25,7 @@ ConditionArchitecture=|arm64
 ConditionPathExists=/sys/fs/cgroup/cgroup.controllers
 
 [Service]
-Type=simple
+Type=notify
 ExecStart=/usr/sbin/procmon -config /etc/procmon/procmon.toml
 # SIGHUP rereads procmon.toml and applies it. An invalid file is ignored.
 ExecReload=/bin/kill -HUP $MAINPID

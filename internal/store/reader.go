@@ -277,6 +277,9 @@ func (r *Reader) SyscallStats(ctx context.Context, f StatsFilter) ([]SyscallStat
 		}
 		s.Username = strPtr(username)
 		s.CgroupPath = strPtr(cgroupPath)
+		if nr < 0 || nr > math.MaxUint32 {
+			return nil, fmt.Errorf("syscall_nr %d out of range", nr)
+		}
 		s.SyscallNr = uint32(nr)
 		s.Calls = uint64(calls)
 		s.Errors = uint64(errors)
@@ -512,22 +515,36 @@ func (r *Reader) Flushes(ctx context.Context, since, until time.Time, limit int)
 	return out, rows.Err()
 }
 
+var (
+	minUnixNano = time.Unix(0, math.MinInt64)
+	maxUnixNano = time.Unix(0, math.MaxInt64)
+)
+
 // windowBounds is the inclusive window_end range for [since, until).
 // A zero time leaves that side open, using the full integer domain, so a
-// stored timestamp of 0 still matches. ok is false when no integer is in range.
-// The bounds are plain comparisons so SQLite can search the window_end index.
+// stored timestamp of 0 still matches. Timestamps outside int64 unix
+// nanoseconds are clamped cleanly instead of wrapping. ok is false when no
+// integer is in range. The bounds are plain comparisons so SQLite can search
+// the window_end index.
 func windowBounds(since, until time.Time) (lo, hi int64, ok bool) {
 	lo = math.MinInt64
 	if !since.IsZero() {
-		lo = since.UnixNano()
+		if since.After(maxUnixNano) {
+			return 0, 0, false
+		}
+		if !since.Before(minUnixNano) {
+			lo = since.UnixNano()
+		}
 	}
 	hi = math.MaxInt64
 	if !until.IsZero() {
-		end := until.UnixNano()
-		if end == math.MinInt64 {
+		if until.After(maxUnixNano) {
+			hi = math.MaxInt64
+		} else if !until.After(minUnixNano) {
 			return 0, 0, false
+		} else {
+			hi = until.UnixNano() - 1
 		}
-		hi = end - 1
 	}
 	if lo > hi {
 		return 0, 0, false

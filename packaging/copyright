@@ -8,6 +8,7 @@ License: AGPL-3
 
 Files: internal/bpf/monitor.c
        internal/bpf/monitor_x86_bpfel.o
+       internal/bpf/monitor_arm64_bpfel.o
 Copyright: 2026 Jeff Becker <jeff@lokinet.io>
 License: GPL-2
 

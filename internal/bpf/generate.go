@@ -10,5 +10,5 @@ package bpf
 // bpf2go defines __TARGET_ARCH_x86 or __TARGET_ARCH_arm64 from -target.
 // Go calls the aarch64 machine arm64.
 //
-//go:generate go run github.com/cilium/ebpf/cmd/bpf2go@v0.21.0 -target amd64 -tags linux,amd64 monitor monitor.c -- -O2 -g -Wall -mcpu=v3 -I/usr/include/x86_64-linux-gnu -I/usr/include/aarch64-linux-gnu -I/usr/include
-//go:generate go run github.com/cilium/ebpf/cmd/bpf2go@v0.21.0 -target arm64 -tags linux,arm64 monitor monitor.c -- -O2 -g -Wall -mcpu=v3 -I/usr/include/x86_64-linux-gnu -I/usr/include/aarch64-linux-gnu -I/usr/include
+//go:generate go run github.com/cilium/ebpf/cmd/bpf2go@v0.22.0 -target amd64 -tags linux,amd64 monitor monitor.c -- -O2 -g -Wall -mcpu=v3 -I/usr/include/x86_64-linux-gnu -I/usr/include/aarch64-linux-gnu -I/usr/include
+//go:generate go run github.com/cilium/ebpf/cmd/bpf2go@v0.22.0 -target arm64 -tags linux,arm64 monitor monitor.c -- -O2 -g -Wall -mcpu=v3 -I/usr/include/x86_64-linux-gnu -I/usr/include/aarch64-linux-gnu -I/usr/include

@@ -132,11 +132,11 @@ func (m UIDMap) ToHost(containerUID uint32) (uint32, bool) {
 	id := uint64(containerUID)
 	for _, r := range m {
 		if id >= r.Inside && id-r.Inside < r.Length {
-			host := r.Outside + (id - r.Inside)
-			if host > math.MaxUint32 {
+			offset := id - r.Inside
+			if r.Outside > math.MaxUint32 || offset > math.MaxUint32-r.Outside {
 				return 0, false
 			}
-			return uint32(host), true
+			return uint32(r.Outside + offset), true
 		}
 	}
 	return 0, false
@@ -147,11 +147,11 @@ func (m UIDMap) ToContainer(hostUID uint32) (uint32, bool) {
 	id := uint64(hostUID)
 	for _, r := range m {
 		if id >= r.Outside && id-r.Outside < r.Length {
-			inside := r.Inside + (id - r.Outside)
-			if inside > math.MaxUint32 {
+			offset := id - r.Outside
+			if r.Inside > math.MaxUint32 || offset > math.MaxUint32-r.Inside {
 				return 0, false
 			}
-			return uint32(inside), true
+			return uint32(r.Inside + offset), true
 		}
 	}
 	return 0, false
@@ -238,6 +238,7 @@ func ResolveUsers(containerPath, payloadPrefix, procRoot string) (*ContainerUser
 		return nil, fs.ErrNotExist
 	}
 	var lastErr error
+	var fallback *ContainerUsers
 	for _, pid := range pids {
 		uidMap, err := readUIDMap(procRoot, pid)
 		if err != nil {
@@ -251,7 +252,10 @@ func ResolveUsers(containerPath, payloadPrefix, procRoot string) (*ContainerUser
 		passwd, err := readContainerPasswd(procRoot, pid)
 		if err != nil {
 			cu.PasswdErr = err
-			return cu, nil
+			if fallback == nil {
+				fallback = cu
+			}
+			continue
 		}
 		for cid, name := range passwd {
 			hostUID, ok := uidMap.ToHost(cid)
@@ -266,33 +270,24 @@ func ResolveUsers(containerPath, payloadPrefix, procRoot string) (*ContainerUser
 		}
 		return cu, nil
 	}
+	if fallback != nil {
+		return fallback, nil
+	}
 	return nil, lastErr
 }
 
 func findContainerPIDs(containerPath, payloadPrefix string, limit int) ([]int, error) {
 	var pids []int
 	seen := make(map[int]struct{})
-	errStop := errors.New("stop")
-	err := filepath.WalkDir(containerPath, func(path string, ent fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if errors.Is(walkErr, os.ErrPermission) || errors.Is(walkErr, fs.ErrNotExist) {
-				return nil
-			}
-			return walkErr
+	appendPIDs := func(dir string) {
+		if len(pids) >= limit {
+			return
 		}
-		if !ent.IsDir() {
-			return nil
-		}
-		if path != containerPath {
-			name := ent.Name()
-			if strings.HasPrefix(name, "lxc.monitor.") || strings.HasPrefix(name, payloadPrefix) {
-				return fs.SkipDir
-			}
-		}
-		f, err := os.Open(filepath.Join(path, "cgroup.procs"))
+		f, err := os.Open(filepath.Join(dir, "cgroup.procs"))
 		if err != nil {
-			return nil
+			return
 		}
+		defer f.Close()
 		sc := bufio.NewScanner(io.LimitReader(f, 64*1024))
 		for sc.Scan() {
 			pid, err := strconv.Atoi(strings.TrimSpace(sc.Text()))
@@ -305,11 +300,42 @@ func findContainerPIDs(containerPath, payloadPrefix string, limit int) ([]int, e
 			seen[pid] = struct{}{}
 			pids = append(pids, pid)
 			if len(pids) >= limit {
-				_ = f.Close()
-				return errStop
+				return
 			}
 		}
-		_ = f.Close()
+	}
+
+	// Prefer the payload root and systemd's init.scope before lexical subtrees
+	// (such as app.slice) that may hold sandboxed or chrooted workers.
+	appendPIDs(containerPath)
+	initScope := filepath.Join(containerPath, "init.scope")
+	appendPIDs(initScope)
+	if len(pids) >= limit {
+		return pids, nil
+	}
+
+	errStop := errors.New("stop")
+	err := filepath.WalkDir(containerPath, func(path string, ent fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrPermission) || errors.Is(walkErr, fs.ErrNotExist) {
+				return nil
+			}
+			return walkErr
+		}
+		if !ent.IsDir() {
+			return nil
+		}
+		if path == containerPath || path == initScope {
+			return nil
+		}
+		name := ent.Name()
+		if strings.HasPrefix(name, "lxc.monitor.") || strings.HasPrefix(name, payloadPrefix) {
+			return fs.SkipDir
+		}
+		appendPIDs(path)
+		if len(pids) >= limit {
+			return errStop
+		}
 		return nil
 	})
 	if err != nil && !errors.Is(err, errStop) {
@@ -334,10 +360,19 @@ func readContainerPasswd(procRoot string, pid int) (map[uint32]string, error) {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.Open("etc/passwd")
+	// Open non-blocking so a FIFO inside an untrusted container cannot hang
+	// the collector, then reject any non-regular file.
+	f, err := root.OpenFile("etc/passwd", os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("etc/passwd is not a regular file (%v)", info.Mode().Type())
+	}
 	return ParsePasswd(io.LimitReader(f, maxPasswdBytes))
 }

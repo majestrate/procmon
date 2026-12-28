@@ -69,9 +69,10 @@ are samples migrated from a database that did not record parent process
 ids or user ids.
 .B process_forks
 is a view of parent-to-child process relationships derived from
-.B pid_comm
+.B pid_comm ,
+.B syscall_stats ,
 and
-.BR syscall_stats .
+.BR container_users .
 .PP
 .B dropped
 counts aggregates that did not fit in the kernel map.

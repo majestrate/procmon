@@ -4,6 +4,7 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -111,16 +112,25 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 		}
 	}
 	statsOp := paths["/stats/v1/syscall-stats"].(map[string]any)["get"].(map[string]any)
-	wantParams := map[string]bool{"pid": false, "tid": false, "ppid": false, "uid": false}
+	wantParams := map[string]string{"pid": "integer", "tid": "integer", "ppid": "integer", "uid": "integer", "limit": "integer"}
 	for _, p := range statsOp["parameters"].([]any) {
-		name, _ := p.(map[string]any)["name"].(string)
-		if _, ok := wantParams[name]; ok {
-			wantParams[name] = true
+		pm := p.(map[string]any)
+		name, _ := pm["name"].(string)
+		if wantType, ok := wantParams[name]; ok {
+			gotType, _ := pm["schema"].(map[string]any)["type"].(string)
+			if gotType != wantType {
+				t.Fatalf("openapi syscall-stats param %s type = %q, want %q", name, gotType, wantType)
+			}
+			delete(wantParams, name)
 		}
 	}
-	for name, found := range wantParams {
-		if !found {
-			t.Fatalf("openapi syscall-stats is missing %s", name)
+	for name := range wantParams {
+		t.Fatalf("openapi syscall-stats is missing %s", name)
+	}
+	statsResps := statsOp["responses"].(map[string]any)
+	for _, code := range []string{"200", "400", "401", "500"} {
+		if _, ok := statsResps[code]; !ok {
+			t.Fatalf("openapi syscall-stats missing response %s", code)
 		}
 	}
 	forksOp := paths["/stats/v1/forks"].(map[string]any)["get"].(map[string]any)
@@ -522,7 +532,13 @@ func hostSyscallChecks() (first string, getpid, gap uint32) {
 func TestListenUnixOnly(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/api.sock"
-	if err := os.WriteFile(path, []byte("stale"), 0o600); err != nil {
+	// Create a genuine stale unix socket (closed listener without unlinking).
+	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.SetUnlinkOnClose(false)
+	if err := stale.Close(); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := ListenUnix(path, 0o660)
@@ -543,6 +559,17 @@ func TestListenUnixOnly(t *testing.T) {
 	}
 	if _, err := ListenUnix(path, 0o660); err == nil {
 		t.Fatal("second listen succeeded while the socket is in use")
+	}
+	// Regular files must never be unlinked by ListenUnix.
+	reg := dir + "/keep.txt"
+	if err := os.WriteFile(reg, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ListenUnix(reg, 0o660); err == nil {
+		t.Fatal("ListenUnix succeeded on a regular file")
+	}
+	if got, err := os.ReadFile(reg); err != nil || string(got) != "keep" {
+		t.Fatalf("regular file was modified/deleted: %q err=%v", got, err)
 	}
 	for _, bad := range []string{"api.sock", ":8080", "127.0.0.1:8080"} {
 		if _, err := ListenUnix(bad, 0o660); err == nil {

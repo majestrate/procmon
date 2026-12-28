@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -746,5 +747,112 @@ func TestReadOnlyContainerUsersAndCgroupPath(t *testing.T) {
 		forks[0].ChildContainerUid == nil || *forks[0].ChildContainerUid != 33 ||
 		forks[0].ChildCgroupPath == nil || *forks[0].ChildCgroupPath != "/system.slice/nginx.service" {
 		t.Fatalf("forks = %+v", forks)
+	}
+}
+
+func TestWindowBoundsClampsOutsideInt64Range(t *testing.T) {
+	farPast := time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)
+	farFuture := time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, _, ok := windowBounds(farFuture, time.Time{}); ok {
+		t.Fatal("since in year 2500 should match no rows")
+	}
+	if _, _, ok := windowBounds(time.Time{}, farPast); ok {
+		t.Fatal("until in year 1000 should match no rows")
+	}
+	if _, _, ok := windowBounds(time.Time{}, minUnixNano); ok {
+		t.Fatal("until at minUnixNano should match no rows")
+	}
+	lo, hi, ok := windowBounds(farPast, farFuture)
+	if !ok || lo != math.MinInt64 || hi != math.MaxInt64 {
+		t.Fatalf("windowBounds(1000, 2500) = (%d, %d, %v), want full domain", lo, hi, ok)
+	}
+	lo, hi, ok = windowBounds(maxUnixNano, time.Time{})
+	if !ok || lo != math.MaxInt64 || hi != math.MaxInt64 {
+		t.Fatalf("windowBounds(maxUnixNano, zero) = (%d, %d, %v)", lo, hi, ok)
+	}
+}
+
+func TestForksAndProcessesScopeParentAndCoalesceCgroupPath(t *testing.T) {
+	path := t.TempDir() + "/metrics.db"
+	w, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_700_000_000, 0).UTC()
+	t1 := t0.Add(time.Minute)
+	t2 := t1.Add(time.Minute)
+
+	// Container "db" had pid 100 (postgres, uid 999) in window 1.
+	// Container "web" later has child pid 200 whose parent pid is 100 (reused host PID not in web).
+	if err := w.Write(t0, t1, []Sample{
+		{Container: "db", CgroupID: 1, Pid: 100, Tid: 100, Ppid: 1, Uid: 999, Comm: "postgres", SyscallNr: 0, SyscallName: "read", Calls: 5},
+	}, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(t1, t2, []Sample{
+		{Container: "web", CgroupID: 2, Pid: 200, Tid: 200, Ppid: 100, Uid: 33, Comm: "nginx", CgroupPath: "", SyscallNr: 0, SyscallName: "read", Calls: 4},
+	}, FlushMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	// Also insert a migrated-style row with cgroup_path IS NULL for the same process.
+	var legacyID int64
+	if err := w.db.QueryRow(`INSERT INTO pid_comm (pid, tid, ppid, uid, comm, cgroup_path) VALUES (200, 201, 100, 33, 'nginx', NULL) RETURNING id`).Scan(&legacyID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.db.Exec(`INSERT INTO syscall_stats (window_start, window_end, container, cgroup_id, pid_comm_id, syscall_nr, syscall_name, calls, errors, total_ns) VALUES (?, ?, 'web', 2, ?, 1, 'write', 3, 0, 10)`, t0.UnixNano(), t1.UnixNano(), legacyID); err != nil {
+		t.Fatal(err)
+	}
+	// Also test syscall_nr out of uint32 range is rejected by Reader.SyscallStats.
+	var badID int64
+	if err := w.db.QueryRow(`INSERT INTO pid_comm (pid, tid, ppid, uid, comm, cgroup_path) VALUES (999, 999, 1, 0, 'bad', '') RETURNING id`).Scan(&badID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.db.Exec(`INSERT INTO syscall_stats (window_start, window_end, container, cgroup_id, pid_comm_id, syscall_nr, syscall_name, calls, errors, total_ns) VALUES (?, ?, 'bad', 3, ?, -1, 'invalid', 1, 0, 1)`, t0.UnixNano(), t1.UnixNano(), badID); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := context.Background()
+
+	// Forks query must NOT attribute db's postgres as web's parent.
+	forks, err := r.Forks(ctx, ForkFilter{Container: "web", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(forks) != 1 {
+		t.Fatalf("web forks = %+v, want 1 coalesced row (NULL and '' cgroup_path merged)", forks)
+	}
+	if forks[0].ParentUid != nil || forks[0].ParentComm != nil {
+		t.Fatalf("cross-container parent leaked into web fork: %+v", forks[0])
+	}
+
+	// process_forks view must match.
+	var parentComm sql.NullString
+	var viewRows int
+	if err := r.db.QueryRow(`SELECT COUNT(*), MAX(parent_comm) FROM process_forks WHERE container = 'web'`).Scan(&viewRows, &parentComm); err != nil {
+		t.Fatal(err)
+	}
+	if viewRows != 1 || parentComm.Valid {
+		t.Fatalf("process_forks view = rows=%d parent_comm=%v, want 1 row with NULL parent_comm", viewRows, parentComm)
+	}
+
+	// Processes query must merge NULL and '' cgroup_path into one row (2 threads, 7 calls).
+	procs, err := r.Processes(ctx, ProcessFilter{Container: "web", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(procs) != 1 || procs[0].Threads != 2 || procs[0].Calls != 7 || procs[0].CgroupPath != nil {
+		t.Fatalf("web processes = %+v, want 1 merged row with 2 threads and 7 calls", procs)
+	}
+
+	if _, err := r.SyscallStats(ctx, StatsFilter{Container: "bad", Limit: 10}); err == nil {
+		t.Fatal("expected out-of-range syscall_nr to fail")
 	}
 }

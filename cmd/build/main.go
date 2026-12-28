@@ -175,8 +175,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
 	if err := deb.Default.Package(info, f); err != nil {
+		_ = f.Close()
+		_ = os.Remove(outPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
 		_ = os.Remove(outPath)
 		return err
 	}
@@ -330,20 +334,34 @@ func writeGzip(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
 	z, err := gzip.NewWriterLevel(f, gzip.BestCompression)
 	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
 		return err
 	}
-	defer func() { _ = z.Close() }()
 	if _, err := z.Write(data); err != nil {
+		_ = z.Close()
+		_ = f.Close()
+		_ = os.Remove(path)
 		return err
 	}
-	if err := z.Flush(); err != nil {
+	// Close gzip before syncing so the CRC32/ISIZE trailer is flushed to disk.
+	if err := z.Close(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
 		return err
 	}
-	err = f.Sync()
-	return err
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 func goBuild(env []string, output, pkg string) error {

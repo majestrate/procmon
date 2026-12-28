@@ -204,8 +204,8 @@ static __always_inline __u64 resolve_container(__u64 *leaf_out)
 	return found;
 }
 
-static __always_inline void bump_metric(struct metric_key *key, __u64 calls,
-					 __u64 errors, __u64 total_ns)
+static __always_inline int bump_metric(struct metric_key *key, __u64 calls,
+					__u64 errors, __u64 total_ns)
 {
 	struct metric_val *v;
 
@@ -216,12 +216,13 @@ static __always_inline void bump_metric(struct metric_key *key, __u64 calls,
 		v = bpf_map_lookup_elem(&metrics, key);
 		if (!v) {
 			incr_counter(CNT_DROPPED);
-			return;
+			return -1;
 		}
 	}
 	v->calls += calls;
 	v->errors += errors;
 	v->total_ns += total_ns;
+	return 0;
 }
 
 static __always_inline __u32 current_ppid(void)
@@ -231,8 +232,8 @@ static __always_inline __u32 current_ppid(void)
 	return tgid > 0 ? (__u32)tgid : 0;
 }
 
-static __always_inline void metric_from(const struct inflight_val *inf,
-					 __u64 calls, __u64 errors, __u64 total_ns)
+static __always_inline int metric_from(const struct inflight_val *inf,
+				       __u64 calls, __u64 errors, __u64 total_ns)
 {
 	struct metric_key key = {};
 
@@ -244,7 +245,7 @@ static __always_inline void metric_from(const struct inflight_val *inf,
 	key.uid = inf->uid;
 	key.syscall_nr = inf->syscall_nr;
 	__builtin_memcpy(key.comm, inf->comm, TASK_COMM_LEN);
-	bump_metric(&key, calls, errors, total_ns);
+	return bump_metric(&key, calls, errors, total_ns);
 }
 
 SEC("tracepoint/raw_syscalls/sys_enter")
@@ -275,10 +276,11 @@ int trace_enter(struct sys_enter_ctx *ctx)
 	inf.uid = (__u32)bpf_get_current_uid_gid();
 	inf.syscall_nr = (__u32)ctx->id;
 	bpf_get_current_comm(inf.comm, sizeof(inf.comm));
-	bpf_map_update_elem(&inflight, &pid_tgid, &inf, BPF_ANY);
-
-	metric_from(&inf, 1, 0, 0);
+	if (metric_from(&inf, 1, 0, 0) != 0)
+		return 0;
 	incr_counter(CNT_TRACKED);
+	if (bpf_map_update_elem(&inflight, &pid_tgid, &inf, BPF_ANY) != 0)
+		incr_counter(CNT_DROPPED);
 	return 0;
 }
 

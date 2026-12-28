@@ -35,6 +35,25 @@ func TestClientsStoreHashes(t *testing.T) {
 	if fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %o", fi.Mode().Perm())
 	}
+	// Pre-existing permissive database file is tightened on OpenClients.
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c, err = OpenClients(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	fi, err = os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("reopened mode = %o, want 0600", fi.Mode().Perm())
+	}
 
 	id, secret, err := c.Add("procmon")
 	if err != nil || id != "procmon" || secret == "" {
@@ -181,8 +200,7 @@ func TestArgonCacheDecaysUnlessKeptAlive(t *testing.T) {
 		t.Fatalf("first verify calls = %d, want %d", calls.Load(), before+1)
 	}
 
-	// Inside the original deadline. This use adds another hour, or the
-	// following check would recompute.
+	// Inside the original deadline. This use slides expiry to now+1h.
 	set.setClock(start.Add(time.Hour - time.Nanosecond))
 	if ok, err := verifyArgon2i("secret", encoded); err != nil || !ok {
 		t.Fatalf("kept alive = %v %v", ok, err)
@@ -199,8 +217,8 @@ func TestArgonCacheDecaysUnlessKeptAlive(t *testing.T) {
 		t.Fatalf("keepalive did not extend the entry: calls = %d", calls.Load())
 	}
 
-	// Each use added an hour, so the deadline is now start+3h.
-	set.setClock(start.Add(3 * time.Hour))
+	// Sliding keepalive caps expiry at now+ttl (start+2h+1ns), not start+3h.
+	set.setClock(start.Add(2*time.Hour + time.Nanosecond))
 	if ok, err := verifyArgon2i("secret", encoded); err != nil || !ok {
 		t.Fatalf("expired = %v %v", ok, err)
 	}
@@ -218,10 +236,19 @@ func TestArgonSetPurgesStale(t *testing.T) {
 	older[0] = 1
 	newer[0] = 2
 	set.add(older)
+	// Shorter keepalive at start does not shrink the existing start+1h deadline.
 	set.keepalive(older, time.Minute)
 	exp, ok := set.expiry(older)
+	if !ok || !exp.Equal(start.Add(time.Hour)) {
+		t.Fatalf("shorter keepalive moved expiry = %v %v", exp, ok)
+	}
+	// Advancing clock by 1m and keeping alive by 1h slides expiry to start+61m.
+	set.setClock(start.Add(time.Minute))
+	set.keepalive(older, time.Hour)
+	set.keepalive(older, time.Hour)
+	exp, ok = set.expiry(older)
 	if !ok || !exp.Equal(start.Add(time.Hour+time.Minute)) {
-		t.Fatalf("extended expiry = %v %v", exp, ok)
+		t.Fatalf("slid expiry = %v %v, want %v", exp, ok, start.Add(time.Hour+time.Minute))
 	}
 	set.keepalive(older, 0)
 	set.keepalive(older, -time.Second)
@@ -252,6 +279,35 @@ func TestArgonSetPurgesStale(t *testing.T) {
 	set.keepalive(missing, time.Hour)
 	if set.len() != 1 {
 		t.Fatalf("keepalive inserted an entry: len = %d", set.len())
+	}
+}
+
+func TestArgonSetBoundsMaxEntries(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0)
+	set := newArgonSet(time.Hour, 0)
+	t.Cleanup(set.stop)
+	set.maxEntries = 2
+	set.setClock(start)
+
+	var k1, k2, k3 [32]byte
+	k1[0], k2[0], k3[0] = 1, 2, 3
+	set.add(k1)
+	set.setClock(start.Add(time.Minute))
+	set.add(k2)
+	set.setClock(start.Add(2 * time.Minute))
+	set.add(k3)
+
+	if set.len() != 2 {
+		t.Fatalf("len = %d, want 2", set.len())
+	}
+	if _, ok := set.expiry(k1); ok {
+		t.Fatal("expected oldest entry k1 to be evicted")
+	}
+	if _, ok := set.expiry(k2); !ok {
+		t.Fatal("expected k2 to remain")
+	}
+	if _, ok := set.expiry(k3); !ok {
+		t.Fatal("expected k3 to remain")
 	}
 }
 

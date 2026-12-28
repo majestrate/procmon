@@ -25,13 +25,14 @@ type Agent struct {
 	Discover  lxc.Discoverer
 	ProcRoot  string
 
-	Known  map[uint64]lxc.Container
-	Epoch  uint32
-	Window time.Time
+	Known    map[uint64]lxc.Container
+	Epoch    uint32
+	Window   time.Time
+	OnReady  func()
 
 	subcgroups     map[uint64]map[uint64]string
 	users          map[uint64]*lxc.ContainerUsers
-	persistedUsers map[containerUIDKey]struct{}
+	persistedUsers map[containerUIDKey]bool
 
 	pending       []batch
 	dbPath        string
@@ -42,6 +43,7 @@ type Agent struct {
 }
 
 type containerUIDKey struct {
+	cgroupID  uint64
 	container string
 	uid       uint32
 }
@@ -191,7 +193,9 @@ func (a *Agent) apply(cfg config.Settings) error {
 		a.persistedUsers = nil
 		_ = old.Close()
 	} else {
-		a.Store.SetRetain(cfg.Retain)
+		if err := a.Store.SetRetain(cfg.Retain); err != nil {
+			return err
+		}
 	}
 	a.Discover.Root = root
 	a.Discover.Prefix = cfg.PayloadPrefix
@@ -233,6 +237,9 @@ func (a *Agent) start() error {
 		a.refreshContainerMetadata(c, a.Window)
 	}
 	logContainers(found)
+	if a.OnReady != nil {
+		a.OnReady()
+	}
 	return nil
 }
 
@@ -260,6 +267,7 @@ func (a *Agent) reconcile(now time.Time) error {
 		}
 		delete(a.subcgroups, id)
 		delete(a.users, id)
+		a.prunePersistedForCgroup(id)
 	}
 	for _, id := range added {
 		if err := a.Collector.Watch(id); err != nil {
@@ -337,8 +345,32 @@ func (a *Agent) writePending() error {
 			return err
 		}
 		a.pending = a.pending[1:]
+		a.forgetPrunedUsers(a.Store.DrainPrunedUsers())
 	}
 	return nil
+}
+
+func (a *Agent) prunePersistedForCgroup(cgroupID uint64) {
+	for k := range a.persistedUsers {
+		if k.cgroupID == cgroupID {
+			delete(a.persistedUsers, k)
+		}
+	}
+}
+
+func (a *Agent) forgetPrunedUsers(pruned []store.ContainerUserKey) {
+	if len(pruned) == 0 || len(a.persistedUsers) == 0 {
+		return
+	}
+	dropped := make(map[store.ContainerUserKey]struct{}, len(pruned))
+	for _, u := range pruned {
+		dropped[u] = struct{}{}
+	}
+	for k := range a.persistedUsers {
+		if _, ok := dropped[store.ContainerUserKey{Container: k.container, Uid: k.uid}]; ok {
+			delete(a.persistedUsers, k)
+		}
+	}
 }
 
 func (a *Agent) refreshContainerMetadata(c lxc.Container, now time.Time) {
@@ -361,6 +393,10 @@ func (a *Agent) refreshContainerMetadata(c lxc.Container, now time.Time) {
 	if a.users == nil {
 		a.users = make(map[uint64]*lxc.ContainerUsers)
 	}
+	if existing := a.users[c.ID]; existing != nil && cu.PasswdErr != nil && len(existing.ByHostUID) > 0 {
+		existing.Map = cu.Map
+		return
+	}
 	a.users[c.ID] = cu
 	if a.Store == nil || len(cu.ByHostUID) == 0 {
 		return
@@ -381,10 +417,11 @@ func (a *Agent) refreshContainerMetadata(c lxc.Container, now time.Time) {
 		return
 	}
 	if a.persistedUsers == nil {
-		a.persistedUsers = make(map[containerUIDKey]struct{})
+		a.persistedUsers = make(map[containerUIDKey]bool)
 	}
 	for _, u := range batch {
-		a.persistedUsers[containerUIDKey{container: u.Container, uid: u.Uid}] = struct{}{}
+		hasName := u.Username != nil && *u.Username != ""
+		a.persistedUsers[containerUIDKey{cgroupID: c.ID, container: u.Container, uid: u.Uid}] = hasName
 	}
 }
 
@@ -393,6 +430,7 @@ func (a *Agent) toSamples(metrics []bpf.Metric, now time.Time) []store.Sample {
 	refreshedCgroups := make(map[uint64]bool)
 	refreshedUsers := make(map[uint64]bool)
 	var newUsers []store.ContainerUser
+	var newUserKeys []containerUIDKey
 	queuedUsers := make(map[containerUIDKey]struct{})
 
 	for _, m := range metrics {
@@ -407,8 +445,9 @@ func (a *Agent) toSamples(metrics []bpf.Metric, now time.Time) []store.Sample {
 
 		cgPath := a.resolveCgroupPath(c, known, m.CgroupID, m.LeafCgroupID, refreshedCgroups)
 		if known {
-			if u, ok := a.resolveUserForFlush(c, m.Uid, refreshedUsers, queuedUsers); ok {
+			if u, key, ok := a.resolveUserForFlush(c, m.Uid, refreshedUsers, queuedUsers); ok {
 				newUsers = append(newUsers, u)
+				newUserKeys = append(newUserKeys, key)
 			}
 		}
 
@@ -434,10 +473,11 @@ func (a *Agent) toSamples(metrics []bpf.Metric, now time.Time) []store.Sample {
 			slog.Warn("upsert container users", "err", err)
 		} else {
 			if a.persistedUsers == nil {
-				a.persistedUsers = make(map[containerUIDKey]struct{})
+				a.persistedUsers = make(map[containerUIDKey]bool)
 			}
-			for _, u := range newUsers {
-				a.persistedUsers[containerUIDKey{container: u.Container, uid: u.Uid}] = struct{}{}
+			for i, u := range newUsers {
+				hasName := u.Username != nil && *u.Username != ""
+				a.persistedUsers[newUserKeys[i]] = hasName
 			}
 		}
 	}
@@ -471,13 +511,14 @@ func (a *Agent) resolveCgroupPath(c lxc.Container, known bool, cgroupID, leafID 
 	return ""
 }
 
-func (a *Agent) resolveUserForFlush(c lxc.Container, hostUID uint32, refreshed map[uint64]bool, queued map[containerUIDKey]struct{}) (store.ContainerUser, bool) {
-	key := containerUIDKey{container: c.Name, uid: hostUID}
-	if _, ok := a.persistedUsers[key]; ok {
-		return store.ContainerUser{}, false
+func (a *Agent) resolveUserForFlush(c lxc.Container, hostUID uint32, refreshed map[uint64]bool, queued map[containerUIDKey]struct{}) (store.ContainerUser, containerUIDKey, bool) {
+	key := containerUIDKey{cgroupID: c.ID, container: c.Name, uid: hostUID}
+	hasPersistedName, alreadyPersisted := a.persistedUsers[key]
+	if alreadyPersisted && hasPersistedName {
+		return store.ContainerUser{}, containerUIDKey{}, false
 	}
 	if _, ok := queued[key]; ok {
-		return store.ContainerUser{}, false
+		return store.ContainerUser{}, containerUIDKey{}, false
 	}
 	cu := a.users[c.ID]
 	hasNamed := false
@@ -490,13 +531,20 @@ func (a *Agent) resolveUserForFlush(c lxc.Container, hostUID uint32, refreshed m
 			if a.users == nil {
 				a.users = make(map[uint64]*lxc.ContainerUsers)
 			}
-			a.users[c.ID] = fresh
-			cu = fresh
+			if cu != nil && fresh.PasswdErr != nil && len(cu.ByHostUID) > 0 {
+				cu.Map = fresh.Map
+			} else {
+				a.users[c.ID] = fresh
+				cu = fresh
+			}
 		}
 	}
 	cid, uname, ok := cu.Lookup(hostUID)
 	if !ok {
-		return store.ContainerUser{}, false
+		return store.ContainerUser{}, containerUIDKey{}, false
+	}
+	if alreadyPersisted && uname == "" {
+		return store.ContainerUser{}, containerUIDKey{}, false
 	}
 	queued[key] = struct{}{}
 	u := store.ContainerUser{
@@ -507,7 +555,7 @@ func (a *Agent) resolveUserForFlush(c lxc.Container, hostUID uint32, refreshed m
 	if uname != "" {
 		u.Username = &uname
 	}
-	return u, true
+	return u, key, true
 }
 
 func logContainers(found map[uint64]lxc.Container) {

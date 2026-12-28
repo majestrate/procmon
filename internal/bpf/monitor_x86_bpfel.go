@@ -55,6 +55,21 @@ type monitorTaskCacheVal struct {
 	Pad           uint32
 }
 
+// Names of all BPF objects in the ELF.
+//
+// Used for safe lookups in a Collection or CollectionSpec.
+const (
+	monitorMapCounters       = "counters"
+	monitorMapEpoch          = "epoch"
+	monitorMapInflight       = "inflight"
+	monitorMapLxcCgroups     = "lxc_cgroups"
+	monitorMapMetrics        = "metrics"
+	monitorMapTaskCache      = "task_cache"
+	monitorProgTraceEnter    = "trace_enter"
+	monitorProgTraceExit     = "trace_exit"
+	monitorProgTraceTaskExit = "trace_task_exit"
+)
+
 // loadMonitor returns the embedded CollectionSpec for monitor.
 func loadMonitor() (*ebpf.CollectionSpec, error) {
 	reader := bytes.NewReader(_MonitorBytes)
@@ -75,7 +90,7 @@ func loadMonitor() (*ebpf.CollectionSpec, error) {
 //	*monitorMaps
 //
 // See ebpf.CollectionSpec.LoadAndAssign documentation for details.
-func loadMonitorObjects(obj interface{}, opts *ebpf.CollectionOptions) error {
+func loadMonitorObjects(obj any, opts *ebpf.CollectionOptions) error {
 	spec, err := loadMonitor()
 	if err != nil {
 		return err

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -60,6 +62,9 @@ func TestClientCredentialsAndExpiry(t *testing.T) {
 	}
 	if doc["issuer"] != "https://procmon.example" || doc["token_endpoint"] != "https://procmon.example/oauth/token" {
 		t.Fatalf("metadata = %s", meta.Body.Bytes())
+	}
+	if rts, ok := doc["response_types_supported"].([]any); !ok || len(rts) != 0 {
+		t.Fatalf("response_types_supported = %#v, want empty array", doc["response_types_supported"])
 	}
 
 	bad := tokenRequest(t, mux, "procmon", "nope")
@@ -285,7 +290,9 @@ func TestSuccessfulAuthFillsArgonCache(t *testing.T) {
 	}
 	hashed := calls.Load()
 
+	beforeAgain := time.Now()
 	again := tokenRequest(t, mux, id, secret)
+	afterAgain := time.Now()
 	if again.Code != http.StatusOK {
 		t.Fatalf("cached token status = %d body %s", again.Code, again.Body.Bytes())
 	}
@@ -293,8 +300,40 @@ func TestSuccessfulAuthFillsArgonCache(t *testing.T) {
 		t.Fatalf("cached token recomputed argon2i: calls = %d, want %d", calls.Load(), hashed)
 	}
 	extended, ok := argonCache.expiry(cacheKey)
-	if !ok || !extended.Equal(exp.Add(argonCacheTTL)) {
-		t.Fatalf("cached token expiry=%v present=%v, want %v", extended, ok, exp.Add(argonCacheTTL))
+	if !ok || extended.Before(beforeAgain.Add(argonCacheTTL)) || extended.After(afterAgain.Add(argonCacheTTL)) {
+		t.Fatalf("cached token expiry=%v present=%v, want within [%v, %v]", extended, ok, beforeAgain.Add(argonCacheTTL), afterAgain.Add(argonCacheTTL))
+	}
+}
+
+func TestParseBaseURLRejectsQueryFragmentAndBraces(t *testing.T) {
+	for _, raw := range []string{
+		"https://procmon.example?",
+		"https://procmon.example#",
+		"https://procmon.example/{id}",
+		"https://procmon.example/procmon/{id}",
+	} {
+		if _, err := ParseBaseURL(raw); err == nil {
+			t.Fatalf("ParseBaseURL(%q) unexpectedly succeeded", raw)
+		}
+	}
+}
+
+func TestWriteNewFileAtomicNoClobber(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "oauth-signing.pem")
+	if err := writeNewFile(path, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNewFile(path, []byte("second")); !os.IsExist(err) {
+		t.Fatalf("second writeNewFile err = %v, want os.ErrExist", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "first" {
+		t.Fatalf("file = %q err=%v, want first", got, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("leftover temp files in %s: %v (err=%v)", dir, entries, err)
 	}
 }
 

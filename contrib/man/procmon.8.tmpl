@@ -45,7 +45,13 @@ The daemon needs
 .BR CAP_BPF ,
 .BR CAP_PERFMON ,
 .BR CAP_SYS_ADMIN ,
-and permission to read cgroupfs.
+.BR CAP_SYS_RESOURCE ,
+and permission to read cgroupfs, plus
+.B CAP_SYS_PTRACE
+and
+.B CAP_DAC_READ_SEARCH
+for best-effort container user metadata resolution from
+.BR /proc .
 The systemd unit
 .B procmon.service
 grants those to root.

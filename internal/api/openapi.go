@@ -16,49 +16,49 @@ func (s *Server) openAPIDoc() map[string]any {
 	bearer := []any{map[string]any{"oauth2": []any{}}}
 	statsParams := []any{
 		param("container", "query", "LXC payload name", false),
-		param("pid", "query", "process id (thread group id)", false),
-		param("tid", "query", "thread id", false),
-		param("ppid", "query", "parent process id (parent thread group id)", false),
-		param("uid", "query", "host user id", false),
+		paramType("pid", "query", "integer", "process id (thread group id)", false),
+		paramType("tid", "query", "integer", "thread id", false),
+		paramType("ppid", "query", "integer", "parent process id (parent thread group id)", false),
+		paramType("uid", "query", "integer", "host user id", false),
 		param("comm", "query", "thread name observed for that id, at most 16 bytes", false),
 		param("cgroup_path", "query", "container-relative cgroup path, such as /system.slice/nginx.service", false),
 		param("syscall", "query", "syscall name, such as read", false),
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
-		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
+		paramType("limit", "query", "integer", "maximum rows, from 1 to 10000. Default 1000.", false),
 	}
 	processParams := []any{
 		param("container", "query", "LXC payload name", false),
-		param("pid", "query", "process id (thread group id)", false),
-		param("tid", "query", "thread id", false),
-		param("ppid", "query", "parent process id (parent thread group id)", false),
-		param("uid", "query", "host user id", false),
+		paramType("pid", "query", "integer", "process id (thread group id)", false),
+		paramType("tid", "query", "integer", "thread id", false),
+		paramType("ppid", "query", "integer", "parent process id (parent thread group id)", false),
+		paramType("uid", "query", "integer", "host user id", false),
 		param("comm", "query", "process name, at most 16 bytes", false),
 		param("cgroup_path", "query", "container-relative cgroup path, such as /system.slice/nginx.service", false),
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
-		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
+		paramType("limit", "query", "integer", "maximum rows, from 1 to 10000. Default 1000.", false),
 	}
 	uidParams := []any{
 		param("container", "query", "LXC payload name", false),
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
-		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
+		paramType("limit", "query", "integer", "maximum rows, from 1 to 10000. Default 1000.", false),
 	}
 	forkParams := []any{
 		param("container", "query", "LXC payload name", false),
-		param("parent_pid", "query", "parent process id (parent thread group id)", false),
-		param("child_pid", "query", "child process id (child thread group id)", false),
-		param("uid", "query", "child host user id", false),
+		paramType("parent_pid", "query", "integer", "parent process id (parent thread group id)", false),
+		paramType("child_pid", "query", "integer", "child process id (child thread group id)", false),
+		paramType("uid", "query", "integer", "child host user id", false),
 		param("comm", "query", "child process name, at most 16 bytes", false),
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
-		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
+		paramType("limit", "query", "integer", "maximum rows, from 1 to 10000. Default 1000.", false),
 	}
 	flushParams := []any{
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
-		param("limit", "query", "maximum rows, from 1 to 10000. Default 1000.", false),
+		paramType("limit", "query", "integer", "maximum rows, from 1 to 10000. Default 1000.", false),
 	}
 	paths := map[string]any{
 		s.oauth.Path("/openapi.json"): map[string]any{
@@ -311,30 +311,37 @@ func (s *Server) openAPIDoc() map[string]any {
 }
 
 func operation(id, summary string, params, security []any, content map[string]any) map[string]any {
+	responses := map[string]any{
+		"200": map[string]any{
+			"description": summary,
+			"content":     content,
+		},
+		"401": map[string]any{"description": "missing or rejected bearer token"},
+		"500": map[string]any{"description": "internal server error"},
+	}
 	op := map[string]any{
 		"operationId": id,
 		"summary":     summary,
 		"security":    security,
-		"responses": map[string]any{
-			"200": map[string]any{
-				"description": summary,
-				"content":     content,
-			},
-			"401": map[string]any{"description": "missing or rejected bearer token"},
-		},
+		"responses":   responses,
 	}
 	if len(params) > 0 {
 		op["parameters"] = params
+		responses["400"] = map[string]any{"description": "invalid query parameter"}
 	}
 	return op
 }
 
 func param(name, in, description string, required bool) map[string]any {
+	return paramType(name, in, "string", description, required)
+}
+
+func paramType(name, in, typ, description string, required bool) map[string]any {
 	return map[string]any{
 		"name":        name,
 		"in":          in,
 		"description": description,
 		"required":    required,
-		"schema":      map[string]any{"type": "string"},
+		"schema":      map[string]any{"type": typ},
 	}
 }

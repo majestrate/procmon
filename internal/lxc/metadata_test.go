@@ -79,6 +79,18 @@ func TestUIDMapConversion(t *testing.T) {
 	if cid, ok := priv.ToContainer(1000); !ok || cid != 1000 {
 		t.Fatalf("priv ToContainer(1000) = %d, %v", cid, ok)
 	}
+
+	// Malformed huge offsets must not wrap uint64 into uint32.
+	overflow := UIDMap{
+		{Inside: 0, Outside: ^uint64(0), Length: 10},
+		{Inside: ^uint64(0), Outside: 0, Length: 10},
+	}
+	if host, ok := overflow.ToHost(1); ok {
+		t.Fatalf("overflow ToHost(1) = %d, want false", host)
+	}
+	if cid, ok := overflow.ToContainer(1); ok {
+		t.Fatalf("overflow ToContainer(1) = %d, want false", cid)
+	}
 }
 
 func TestResolveUsersAndPasswdLookup(t *testing.T) {
@@ -166,6 +178,101 @@ func TestResolveUsersBlocksSymlinkEscape(t *testing.T) {
 	// uid_map still resolves container_uid even though passwd was rejected.
 	if cid, name, ok := cu.Lookup(100000); !ok || cid != 0 || name != "" {
 		t.Fatalf("Lookup(100000) = (%d, %q, %v), want (0, \"\", true)", cid, name, ok)
+	}
+}
+
+func TestResolveUsersRejectsFIFOWithoutBlocking(t *testing.T) {
+	tmp := t.TempDir()
+	cg := filepath.Join(tmp, "cgroup", "lxc.payload.fifo")
+	if err := os.MkdirAll(cg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cg, "cgroup.procs"), []byte("1234\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	proc := filepath.Join(tmp, "proc")
+	etcDir := filepath.Join(proc, "1234", "root", "etc")
+	if err := os.MkdirAll(etcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proc, "1234", "uid_map"), []byte("0 100000 65536\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(etcDir, "passwd"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cu, err := ResolveUsers(cg, DefaultPrefix, proc)
+	if err != nil {
+		t.Fatalf("ResolveUsers should degrade cleanly on FIFO passwd: %v", err)
+	}
+	if cu.PasswdErr == nil || !strings.Contains(cu.PasswdErr.Error(), "not a regular file") {
+		t.Fatalf("PasswdErr = %v, want non-regular file error", cu.PasswdErr)
+	}
+}
+
+func TestResolveUsersPrefersInitScopeAndFallsBackAcrossPIDs(t *testing.T) {
+	tmp := t.TempDir()
+	cg := filepath.Join(tmp, "cgroup", "lxc.payload.web")
+	app := filepath.Join(cg, "app.slice")
+	initScope := filepath.Join(cg, "init.scope")
+	for _, d := range []string{app, initScope} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(app, "cgroup.procs"), []byte("200\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(initScope, "cgroup.procs"), []byte("100\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	proc := filepath.Join(tmp, "proc")
+	for _, tc := range []struct {
+		pid    string
+		uidMap string
+		passwd string
+	}{
+		{"100", "0 100000 65536\n", "init-user:x:0:0::/root:/bin/sh\n"},
+		{"200", "0 200000 65536\n", "sandbox:x:0:0::/:/bin/false\n"},
+	} {
+		etc := filepath.Join(proc, tc.pid, "root", "etc")
+		if err := os.MkdirAll(etc, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(proc, tc.pid, "uid_map"), []byte(tc.uidMap), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if tc.passwd != "" {
+			if err := os.WriteFile(filepath.Join(etc, "passwd"), []byte(tc.passwd), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	cu, err := ResolveUsers(cg, DefaultPrefix, proc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cid, name, ok := cu.Lookup(100000); !ok || cid != 0 || name != "init-user" {
+		t.Fatalf("Lookup(100000) = (%d, %q, %v), want init-user from init.scope", cid, name, ok)
+	}
+
+	// If the preferred PID's passwd cannot be read, fall back to the next PID.
+	if err := os.Remove(filepath.Join(proc, "100", "root", "etc", "passwd")); err != nil {
+		t.Fatal(err)
+	}
+	cu, err = ResolveUsers(cg, DefaultPrefix, proc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cu.PasswdErr != nil {
+		t.Fatalf("expected fallback PID to succeed, got PasswdErr: %v", cu.PasswdErr)
+	}
+	if cid, name, ok := cu.Lookup(200000); !ok || cid != 0 || name != "sandbox" {
+		t.Fatalf("Lookup(200000) = (%d, %q, %v), want sandbox fallback", cid, name, ok)
 	}
 }
 
