@@ -2,17 +2,18 @@
 # version and Debian revision. Older entries keep the version they
 # were released as.
 - semver: "{{.DebianVersion}}"
-  date: "2026-12-28T19:59:00Z"
+  date: "2026-12-28T20:16:00Z"
   packager: "Jeff Becker <jeff@lokinet.io>"
   deb:
     urgency: medium
     distributions:
       - trixie
   changes:
-    - note: "Add encrypted pagination cursors (cursor query parameter and next_cursor response field) across list endpoints using XChaCha20-Poly1305 with a persistent 32-byte API secret (api_secret, defaulting to api-secret.key beside db), compact payload keys (v, o, s), and endpoint-bound AEAD authentication."
+    - note: "Add encrypted pagination cursors (cursor query parameter and next_cursor response field) across list endpoints using XChaCha20-Poly1305 with a persistent 32-byte API secret (api_secret, defaulting to api-secret.key beside db), compact payload keys (v, o, s), endpoint/filter-bound AEAD authentication, and frozen time bounds."
     - note: "Rename internal/bpf/monitor.c to monitor.bpf.c, add arch-independent asm/ include shims, and share a single little-endian eBPF object (monitor_bpfel.o) across amd64, arm64, and riscv64."
     - note: "Add riscv64 support (syscall table, arch reporting, systemd ConditionArchitecture, packaging, and docs)."
     - note: "Respect GOARCH in cmd/build and Makefile, and cross-compile amd64, arm64, and riscv64 packages on the single ubuntu-24.04 CI runner."
+    - note: "Make flush and syscall_stats pagination tie-breakers deterministic, tighten permissive permissions on existing signing keys and API secrets, reload rotated keys/secrets in place on SIGHUP, narrow socket permissions before changing listen_group, stop the Argon2 cache on listener error exit, throttle nameless UID /proc passwd rescans, and sync man pages."
 - semver: "0.5.1-1"
   date: "2026-12-28T02:19:00Z"
   packager: "Jeff Becker <jeff@lokinet.io>"

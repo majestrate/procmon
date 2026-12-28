@@ -134,6 +134,11 @@ is exclusive.
 matches the last hour.
 .B limit
 is from 1 to 10000 and defaults to 1000.
+List endpoints return an opaque encrypted
+.B next_cursor
+when more rows are available; pass it back as the
+.B cursor
+query parameter (with the same filters) to fetch the next page.
 .B syscall-stats
 also accepts
 .BR container ,

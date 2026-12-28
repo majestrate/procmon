@@ -202,7 +202,15 @@ and
 .SH API
 .B procmon-api
 reads the metrics database and a separate client database, by default
-.BR /var/lib/procmon/oauth.db .
+.BR /var/lib/procmon/oauth.db ,
+and writes an RSA signing key
+.RB ( oauth-signing.pem )
+and a 32-byte API secret
+.RB ( api-secret.key ,
+configurable via
+.BR api_secret )
+beside the metrics database.
+The API secret encrypts pagination cursors with XChaCha20-Poly1305.
 Client secrets are stored as Argon2i hashes.
 .B client add
 prints the secret once.
@@ -224,6 +232,14 @@ and
 are RFC3339 timestamps, or a Go duration meaning that far before now.
 .B until
 is exclusive.
+List endpoints accept
+.B limit
+and an opaque encrypted
+.B cursor
+(returned as
+.B next_cursor
+when more rows exist; bound to the endpoint and query filters via AEAD
+additional data, and preserving resolved time bounds).
 .B pid
 is the thread-group id,
 .B tid
