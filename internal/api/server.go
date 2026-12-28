@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -105,7 +106,7 @@ func bearerToken(r *http.Request) (string, error) {
 
 func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 	const endpoint = "/v1/syscall-stats"
-	f, err := s.filter(r, endpoint, true)
+	f, err := s.filter(r, endpoint, statsFilterKeys, true)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -132,7 +133,12 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 	var nextCursor string
 	if len(stats) > f.limit {
 		stats = stats[:f.limit]
-		nextCursor, err = s.cursors.encode(endpoint, f.offset+f.limit, f.limit)
+		nextCursor, err = s.cursors.encode(endpoint, f.filterKey, cursorState{
+			offset:   f.offset + f.limit,
+			pageSize: f.limit,
+			since:    f.since,
+			until:    f.until,
+		})
 		if err != nil {
 			slog.Error("syscall stats cursor", "err", err)
 			writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
@@ -164,7 +170,7 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveProcesses(w http.ResponseWriter, r *http.Request) {
 	const endpoint = "/v1/processes"
-	f, err := s.filter(r, endpoint, true)
+	f, err := s.filter(r, endpoint, processFilterKeys, true)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -190,7 +196,12 @@ func (s *Server) serveProcesses(w http.ResponseWriter, r *http.Request) {
 	var nextCursor string
 	if len(procs) > f.limit {
 		procs = procs[:f.limit]
-		nextCursor, err = s.cursors.encode(endpoint, f.offset+f.limit, f.limit)
+		nextCursor, err = s.cursors.encode(endpoint, f.filterKey, cursorState{
+			offset:   f.offset + f.limit,
+			pageSize: f.limit,
+			since:    f.since,
+			until:    f.until,
+		})
 		if err != nil {
 			slog.Error("processes cursor", "err", err)
 			writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
@@ -223,7 +234,7 @@ func (s *Server) serveProcesses(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveUIDs(w http.ResponseWriter, r *http.Request) {
 	const endpoint = "/v1/uids"
-	f, err := s.filter(r, endpoint, false)
+	f, err := s.filter(r, endpoint, uidFilterKeys, false)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -243,7 +254,12 @@ func (s *Server) serveUIDs(w http.ResponseWriter, r *http.Request) {
 	var nextCursor string
 	if len(uids) > f.limit {
 		uids = uids[:f.limit]
-		nextCursor, err = s.cursors.encode(endpoint, f.offset+f.limit, f.limit)
+		nextCursor, err = s.cursors.encode(endpoint, f.filterKey, cursorState{
+			offset:   f.offset + f.limit,
+			pageSize: f.limit,
+			since:    f.since,
+			until:    f.until,
+		})
 		if err != nil {
 			slog.Error("uids cursor", "err", err)
 			writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
@@ -270,7 +286,7 @@ func (s *Server) serveUIDs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveForks(w http.ResponseWriter, r *http.Request) {
 	const endpoint = "/v1/forks"
-	f, err := s.forkFilter(r, endpoint)
+	f, filterKey, err := s.forkFilter(r, endpoint)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -286,7 +302,12 @@ func (s *Server) serveForks(w http.ResponseWriter, r *http.Request) {
 	var nextCursor string
 	if len(forks) > limit {
 		forks = forks[:limit]
-		nextCursor, err = s.cursors.encode(endpoint, f.Offset+limit, limit)
+		nextCursor, err = s.cursors.encode(endpoint, filterKey, cursorState{
+			offset:   f.Offset + limit,
+			pageSize: limit,
+			since:    f.Since,
+			until:    f.Until,
+		})
 		if err != nil {
 			slog.Error("forks cursor", "err", err)
 			writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
@@ -337,7 +358,7 @@ func (s *Server) serveArch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveFlushes(w http.ResponseWriter, r *http.Request) {
 	const endpoint = "/v1/flushes"
-	f, err := s.filter(r, endpoint, false)
+	f, err := s.filter(r, endpoint, flushFilterKeys, false)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -351,7 +372,12 @@ func (s *Server) serveFlushes(w http.ResponseWriter, r *http.Request) {
 	var nextCursor string
 	if len(flushes) > f.limit {
 		flushes = flushes[:f.limit]
-		nextCursor, err = s.cursors.encode(endpoint, f.offset+f.limit, f.limit)
+		nextCursor, err = s.cursors.encode(endpoint, f.filterKey, cursorState{
+			offset:   f.offset + f.limit,
+			pageSize: f.limit,
+			since:    f.since,
+			until:    f.until,
+		})
 		if err != nil {
 			slog.Error("flushes cursor", "err", err)
 			writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
@@ -374,6 +400,24 @@ func (s *Server) serveFlushes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, flushesResponse{Flushes: out, NextCursor: nextCursor})
 }
 
+var (
+	statsFilterKeys   = []string{"container", "pid", "tid", "ppid", "uid", "comm", "cgroup_path", "syscall", "since", "until"}
+	processFilterKeys = []string{"container", "pid", "tid", "ppid", "uid", "comm", "cgroup_path", "since", "until"}
+	uidFilterKeys     = []string{"container", "since", "until"}
+	forkFilterKeys    = []string{"container", "parent_pid", "child_pid", "uid", "comm", "since", "until"}
+	flushFilterKeys   = []string{"since", "until"}
+)
+
+func canonicalFilterKey(q url.Values, keys []string) string {
+	vals := url.Values{}
+	for _, k := range keys {
+		if v := q.Get(k); v != "" {
+			vals.Set(k, v)
+		}
+	}
+	return vals.Encode()
+}
+
 type queryFilter struct {
 	container  string
 	pid        *uint32
@@ -387,9 +431,10 @@ type queryFilter struct {
 	until      time.Time
 	limit      int
 	offset     int
+	filterKey  string
 }
 
-func (s *Server) filter(r *http.Request, endpoint string, withSeries bool) (queryFilter, error) {
+func (s *Server) filter(r *http.Request, endpoint string, filterKeys []string, withSeries bool) (queryFilter, error) {
 	q := r.URL.Query()
 	now := s.now()
 	since, err := parseBound(q.Get("since"), now)
@@ -413,19 +458,26 @@ func (s *Server) filter(r *http.Request, endpoint string, withSeries bool) (quer
 		limit = n
 		limitSet = true
 	}
+	filterKey := canonicalFilterKey(q, filterKeys)
 	offset := 0
 	if raw := q.Get("cursor"); raw != "" {
-		var pageSize int
-		offset, pageSize, err = s.cursors.decode(endpoint, raw)
+		st, err := s.cursors.decode(endpoint, filterKey, raw)
 		if err != nil {
 			return queryFilter{}, err
 		}
-		if limitSet && limit != pageSize {
+		if limitSet && limit != st.pageSize {
 			return queryFilter{}, fmt.Errorf("cursor page size does not match limit")
 		}
-		limit = pageSize
+		offset = st.offset
+		limit = st.pageSize
+		if !st.since.IsZero() {
+			since = st.since
+		}
+		if !st.until.IsZero() {
+			until = st.until
+		}
 	}
-	f := queryFilter{since: since, until: until, limit: limit, offset: offset}
+	f := queryFilter{since: since, until: until, limit: limit, offset: offset, filterKey: filterKey}
 	if withSeries {
 		f.container = q.Get("container")
 		if raw := q.Get("pid"); raw != "" {
@@ -463,10 +515,10 @@ func (s *Server) filter(r *http.Request, endpoint string, withSeries bool) (quer
 	return f, nil
 }
 
-func (s *Server) forkFilter(r *http.Request, endpoint string) (store.ForkFilter, error) {
-	base, err := s.filter(r, endpoint, false)
+func (s *Server) forkFilter(r *http.Request, endpoint string) (store.ForkFilter, string, error) {
+	base, err := s.filter(r, endpoint, forkFilterKeys, false)
 	if err != nil {
-		return store.ForkFilter{}, err
+		return store.ForkFilter{}, "", err
 	}
 	q := r.URL.Query()
 	f := store.ForkFilter{
@@ -480,25 +532,25 @@ func (s *Server) forkFilter(r *http.Request, endpoint string) (store.ForkFilter,
 	if raw := q.Get("parent_pid"); raw != "" {
 		v, err := parseU32(raw, "parent_pid")
 		if err != nil {
-			return store.ForkFilter{}, err
+			return store.ForkFilter{}, "", err
 		}
 		f.ParentPid = &v
 	}
 	if raw := q.Get("child_pid"); raw != "" {
 		v, err := parseU32(raw, "child_pid")
 		if err != nil {
-			return store.ForkFilter{}, err
+			return store.ForkFilter{}, "", err
 		}
 		f.ChildPid = &v
 	}
 	if raw := q.Get("uid"); raw != "" {
 		v, err := parseU32(raw, "uid")
 		if err != nil {
-			return store.ForkFilter{}, err
+			return store.ForkFilter{}, "", err
 		}
 		f.Uid = &v
 	}
-	return f, nil
+	return f, base.filterKey, nil
 }
 
 func parseU32(raw, name string) (uint32, error) {

@@ -960,6 +960,34 @@ func TestEncryptedPaginationCursors(t *testing.T) {
 	if rec := authedGet("/v1/processes?cursor=" + statsCursor); rec.Code != http.StatusBadRequest {
 		t.Fatalf("cross-endpoint cursor status = %d, want 400", rec.Code)
 	}
+	// Cross-filter cursor replay is rejected (container=web cursor used for container=db).
+	filteredP1 := authedGet("/v1/syscall-stats?container=web&since=10m&limit=2")
+	if filteredP1.Code != http.StatusOK {
+		t.Fatalf("filtered page 1 status = %d body=%s", filteredP1.Code, filteredP1.Body.String())
+	}
+	var fp1 struct {
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(filteredP1.Body.Bytes(), &fp1); err != nil || fp1.NextCursor == "" {
+		t.Fatalf("filtered page 1 cursor = %q, err = %v", fp1.NextCursor, err)
+	}
+	if rec := authedGet("/v1/syscall-stats?container=db&since=10m&cursor=" + fp1.NextCursor); rec.Code != http.StatusBadRequest {
+		t.Fatalf("cross-filter cursor status = %d, want 400", rec.Code)
+	}
+	// Advancing clock between pages with relative duration since=10m keeps page 1's frozen window.
+	srv.WithNow(func() time.Time { return frozen.Add(30 * time.Minute) })
+	filteredP2 := authedGet("/v1/syscall-stats?container=web&since=10m&cursor=" + fp1.NextCursor)
+	if filteredP2.Code != http.StatusOK {
+		t.Fatalf("filtered page 2 after clock advance status = %d body=%s", filteredP2.Code, filteredP2.Body.String())
+	}
+	var fp2 struct {
+		SyscallStats []any `json:"syscall_stats"`
+	}
+	if err := json.Unmarshal(filteredP2.Body.Bytes(), &fp2); err != nil || len(fp2.SyscallStats) != 1 {
+		t.Fatalf("filtered page 2 after clock advance = %+v, want 1 row from frozen window", fp2.SyscallStats)
+	}
+	srv.WithNow(func() time.Time { return frozen })
+
 	// Raw offset cursor is rejected.
 	if rec := authedGet("/v1/syscall-stats?cursor=2"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("raw cursor status = %d, want 400", rec.Code)

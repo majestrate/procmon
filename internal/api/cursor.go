@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -30,9 +31,18 @@ const (
 var errInvalidCursor = errors.New("invalid cursor")
 
 type cursorPayload struct {
-	Version  int `json:"v"`
-	Offset   int `json:"o"`
-	PageSize int `json:"s"`
+	Version  int        `json:"v"`
+	Offset   int        `json:"o"`
+	PageSize int        `json:"s"`
+	Since    *time.Time `json:"f,omitempty"`
+	Until    *time.Time `json:"u,omitempty"`
+}
+
+type cursorState struct {
+	offset   int
+	pageSize int
+	since    time.Time
+	until    time.Time
 }
 
 type cursorCodec struct {
@@ -50,18 +60,34 @@ func newCursorCodec(secret []byte) (*cursorCodec, error) {
 	return &cursorCodec{aead: aead}, nil
 }
 
-func (c *cursorCodec) encode(endpoint string, offset, pageSize int) (string, error) {
-	if offset < 1 || offset > maxCursorOffset {
-		return "", fmt.Errorf("cursor offset %d out of range", offset)
+func cursorAAD(endpoint, filterKey string) []byte {
+	if filterKey == "" {
+		return []byte(endpoint)
 	}
-	if pageSize < 1 || pageSize > maxLimit {
-		return "", fmt.Errorf("cursor page size %d out of range", pageSize)
+	return []byte(endpoint + "\x00" + filterKey)
+}
+
+func (c *cursorCodec) encode(endpoint, filterKey string, st cursorState) (string, error) {
+	if st.offset < 1 || st.offset > maxCursorOffset {
+		return "", fmt.Errorf("cursor offset %d out of range", st.offset)
 	}
-	plain, err := json.Marshal(cursorPayload{
+	if st.pageSize < 1 || st.pageSize > maxLimit {
+		return "", fmt.Errorf("cursor page size %d out of range", st.pageSize)
+	}
+	p := cursorPayload{
 		Version:  cursorVersion,
-		Offset:   offset,
-		PageSize: pageSize,
-	})
+		Offset:   st.offset,
+		PageSize: st.pageSize,
+	}
+	if !st.since.IsZero() {
+		t := st.since.UTC()
+		p.Since = &t
+	}
+	if !st.until.IsZero() {
+		t := st.until.UTC()
+		p.Until = &t
+	}
+	plain, err := json.Marshal(p)
 	if err != nil {
 		return "", err
 	}
@@ -69,42 +95,50 @@ func (c *cursorCodec) encode(endpoint string, offset, pageSize int) (string, err
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	sealed := c.aead.Seal(nonce, nonce, plain, []byte(endpoint))
+	sealed := c.aead.Seal(nonce, nonce, plain, cursorAAD(endpoint, filterKey))
 	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-func (c *cursorCodec) decode(endpoint, token string) (offset, pageSize int, err error) {
+func (c *cursorCodec) decode(endpoint, filterKey, token string) (cursorState, error) {
 	if token == "" || len(token) > maxCursorLen {
-		return 0, 0, errInvalidCursor
+		return cursorState{}, errInvalidCursor
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
-		return 0, 0, errInvalidCursor
+		return cursorState{}, errInvalidCursor
 	}
 	minLen := chacha20poly1305.NonceSizeX + c.aead.Overhead()
 	if len(raw) < minLen {
-		return 0, 0, errInvalidCursor
+		return cursorState{}, errInvalidCursor
 	}
 	nonce := raw[:chacha20poly1305.NonceSizeX]
 	ciphertext := raw[chacha20poly1305.NonceSizeX:]
-	plain, err := c.aead.Open(nil, nonce, ciphertext, []byte(endpoint))
+	plain, err := c.aead.Open(nil, nonce, ciphertext, cursorAAD(endpoint, filterKey))
 	if err != nil {
-		return 0, 0, errInvalidCursor
+		return cursorState{}, errInvalidCursor
 	}
 	var p cursorPayload
 	dec := json.NewDecoder(bytes.NewReader(plain))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
-		return 0, 0, errInvalidCursor
+		return cursorState{}, errInvalidCursor
 	}
 	if p.Version != cursorVersion || p.Offset < 1 || p.Offset > maxCursorOffset || p.PageSize < 1 || p.PageSize > maxLimit {
-		return 0, 0, errInvalidCursor
+		return cursorState{}, errInvalidCursor
 	}
-	return p.Offset, p.PageSize, nil
+	st := cursorState{offset: p.Offset, pageSize: p.PageSize}
+	if p.Since != nil {
+		st.since = p.Since.UTC()
+	}
+	if p.Until != nil {
+		st.until = p.Until.UTC()
+	}
+	return st, nil
 }
 
 // LoadOrCreateSecret reads a 32-byte API secret from path (either 32 raw bytes
 // or 64 hex characters) or creates a new random secret at path with mode 0600.
+// Pre-existing files with group or world permission bits are tightened.
 func LoadOrCreateSecret(path string) ([]byte, bool, error) {
 	if path == "" {
 		return nil, false, fmt.Errorf("api secret path is empty")
@@ -114,6 +148,13 @@ func LoadOrCreateSecret(path string) ([]byte, bool, error) {
 		key, err := parseSecret(b)
 		if err != nil {
 			return nil, false, fmt.Errorf("%s: %w", path, err)
+		}
+		if fi, statErr := os.Stat(path); statErr == nil {
+			if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+				if err := os.Chmod(path, perm&0o600); err != nil {
+					return nil, false, err
+				}
+			}
 		}
 		return key, false, nil
 	}

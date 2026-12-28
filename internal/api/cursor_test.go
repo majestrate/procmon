@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -37,7 +38,10 @@ func TestLoadOrCreateSecret(t *testing.T) {
 		t.Fatalf("secret file mode = %o, want 0600", info.Mode().Perm())
 	}
 
-	// Second call reloads the exact same secret without recreating.
+	// Second call reloads the exact same secret without recreating, and tightens permissive modes.
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	sec2, created, err := LoadOrCreateSecret(path)
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +51,13 @@ func TestLoadOrCreateSecret(t *testing.T) {
 	}
 	if !bytes.Equal(sec1, sec2) {
 		t.Fatal("reloaded secret differs from created secret")
+	}
+	info, err = os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("reloaded permissive secret mode = %o, want 0600", info.Mode().Perm())
 	}
 
 	// Raw 32-byte secret file is accepted.
@@ -108,11 +119,11 @@ func TestCursorCodec(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tok1, err := c1.encode("/v1/syscall-stats", 25, 10)
+	tok1, err := c1.encode("/v1/syscall-stats", "", cursorState{offset: 25, pageSize: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok2, err := c1.encode("/v1/syscall-stats", 25, 10)
+	tok2, err := c1.encode("/v1/syscall-stats", "", cursorState{offset: 25, pageSize: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,25 +153,45 @@ func TestCursorCodec(t *testing.T) {
 	}
 
 	// Normal decode succeeds.
-	off, size, err := c1.decode("/v1/syscall-stats", tok1)
-	if err != nil || off != 25 || size != 10 {
-		t.Fatalf("decode = (%d, %d, %v), want (25, 10, nil)", off, size, err)
+	st, err := c1.decode("/v1/syscall-stats", "", tok1)
+	if err != nil || st.offset != 25 || st.pageSize != 10 {
+		t.Fatalf("decode = (%+v, %v), want offset=25 pageSize=10", st, err)
+	}
+
+	// Filter-bound cursor with frozen since/until bounds round-trips and rejects mismatched filters.
+	tSince := time.Unix(1_800_000_000, 123).UTC()
+	tUntil := tSince.Add(time.Hour)
+	boundTok, err := c1.encode("/v1/syscall-stats", "container=web&since=1h", cursorState{
+		offset:   50,
+		pageSize: 25,
+		since:    tSince,
+		until:    tUntil,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundSt, err := c1.decode("/v1/syscall-stats", "container=web&since=1h", boundTok)
+	if err != nil || boundSt.offset != 50 || boundSt.pageSize != 25 || !boundSt.since.Equal(tSince) || !boundSt.until.Equal(tUntil) {
+		t.Fatalf("bound decode = (%+v, %v)", boundSt, err)
+	}
+	if _, err := c1.decode("/v1/syscall-stats", "container=db&since=1h", boundTok); err == nil {
+		t.Fatal("cursor decoded under mismatched filter key")
 	}
 
 	// Cross-endpoint replay fails AAD verification.
-	if _, _, err := c1.decode("/v1/processes", tok1); err == nil {
+	if _, err := c1.decode("/v1/processes", "", tok1); err == nil {
 		t.Fatal("cursor decoded under wrong endpoint")
 	}
 
 	// Wrong secret fails decryption.
-	if _, _, err := c2.decode("/v1/syscall-stats", tok1); err == nil {
+	if _, err := c2.decode("/v1/syscall-stats", "", tok1); err == nil {
 		t.Fatal("cursor decoded with wrong secret")
 	}
 
 	// Bit-flipped ciphertext fails authentication.
 	tampered := append([]byte(nil), raw...)
 	tampered[len(tampered)-1] ^= 0x01
-	if _, _, err := c1.decode("/v1/syscall-stats", base64.RawURLEncoding.EncodeToString(tampered)); err == nil {
+	if _, err := c1.decode("/v1/syscall-stats", "", base64.RawURLEncoding.EncodeToString(tampered)); err == nil {
 		t.Fatal("tampered cursor decoded")
 	}
 
@@ -174,19 +205,19 @@ func TestCursorCodec(t *testing.T) {
 		base64.RawURLEncoding.EncodeToString([]byte("short")),
 		strings.Repeat("a", maxCursorLen+1),
 	} {
-		if _, _, err := c1.decode("/v1/syscall-stats", bad); err == nil {
+		if _, err := c1.decode("/v1/syscall-stats", "", bad); err == nil {
 			t.Fatalf("invalid cursor %q was accepted", bad)
 		}
 	}
 
 	// Out-of-range encode arguments are rejected.
-	if _, err := c1.encode("/v1/syscall-stats", 0, 10); err == nil {
+	if _, err := c1.encode("/v1/syscall-stats", "", cursorState{offset: 0, pageSize: 10}); err == nil {
 		t.Fatal("zero offset encoded")
 	}
-	if _, err := c1.encode("/v1/syscall-stats", 10, 0); err == nil {
+	if _, err := c1.encode("/v1/syscall-stats", "", cursorState{offset: 10, pageSize: 0}); err == nil {
 		t.Fatal("zero page size encoded")
 	}
-	if _, err := c1.encode("/v1/syscall-stats", 10, maxLimit+1); err == nil {
+	if _, err := c1.encode("/v1/syscall-stats", "", cursorState{offset: 10, pageSize: maxLimit + 1}); err == nil {
 		t.Fatal("oversized page size encoded")
 	}
 }
