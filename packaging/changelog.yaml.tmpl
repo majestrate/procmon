@@ -2,6 +2,15 @@
 # version and Debian revision. Older entries keep the version they
 # were released as.
 - semver: "{{.DebianVersion}}"
+  date: "2026-12-28T03:02:00Z"
+  packager: "Jeff Becker <jeff@lokinet.io>"
+  deb:
+    urgency: medium
+    distributions:
+      - trixie
+  changes:
+    - note: "Add encrypted pagination cursors (cursor query parameter and next_cursor response field) across list endpoints using XChaCha20-Poly1305 with a persistent 32-byte API secret (api_secret, defaulting to api-secret.key beside db), compact payload keys (v, o, s), and endpoint-bound AEAD authentication."
+- semver: "0.5.1-1"
   date: "2026-12-28T02:19:00Z"
   packager: "Jeff Becker <jeff@lokinet.io>"
   deb:

@@ -3,4 +3,4 @@ FROM collector_flushes
 WHERE window_end >= ?
   AND window_end <= ?
 ORDER BY window_end DESC
-LIMIT ?
+LIMIT ? OFFSET ?

@@ -23,6 +23,7 @@ type Settings struct {
 	DB          string
 	ClientsDB   string
 	SigningKey  string
+	APISecret   string
 	TokenTTL    time.Duration
 	Debug       bool
 }
@@ -35,6 +36,7 @@ type fileConfig struct {
 	DB          string `toml:"db"`
 	ClientsDB   string `toml:"clients_db"`
 	SigningKey  string `toml:"signing_key"`
+	APISecret   string `toml:"api_secret"`
 	TokenTTL    string `toml:"token_ttl"`
 	Debug       bool   `toml:"debug"`
 }
@@ -96,6 +98,10 @@ func (raw fileConfig) settings() (Settings, error) {
 	s.SigningKey = raw.SigningKey
 	if s.SigningKey == "" {
 		s.SigningKey = filepath.Join(stateDir, "oauth-signing.pem")
+	}
+	s.APISecret = raw.APISecret
+	if s.APISecret == "" {
+		s.APISecret = filepath.Join(stateDir, "api-secret.key")
 	}
 	if raw.TokenTTL != "" {
 		s.TokenTTL, err = time.ParseDuration(raw.TokenTTL)

@@ -26,6 +26,7 @@ type serverState struct {
 	db      *store.Reader
 	clients *oauth.Clients
 	key     *rsa.PrivateKey
+	secret  []byte
 
 	httpSrv *http.Server
 	handler *swapHandler
@@ -135,7 +136,16 @@ func newState(cfg api.Settings) (*serverState, error) {
 	if keyCreated {
 		slog.Info("wrote oauth signing key", "path", cfg.SigningKey)
 	}
-	handler, err := newHandler(cfg, db, clients, key)
+	secret, secretCreated, err := api.LoadOrCreateSecret(cfg.APISecret)
+	if err != nil {
+		clients.Close()
+		db.Close()
+		return nil, err
+	}
+	if secretCreated {
+		slog.Info("wrote api secret", "path", cfg.APISecret)
+	}
+	handler, err := newHandler(cfg, db, clients, key, secret)
 	if err != nil {
 		clients.Close()
 		db.Close()
@@ -153,6 +163,7 @@ func newState(cfg api.Settings) (*serverState, error) {
 		db:      db,
 		clients: clients,
 		key:     key,
+		secret:  secret,
 		handler: swap,
 		ln:      ln,
 		current: ln,
@@ -204,6 +215,7 @@ func (st *serverState) apply(next api.Settings) error {
 	var openedDB *store.Reader
 	var openedClients *oauth.Clients
 	key := st.key
+	secret := st.secret
 	discard := func() {
 		if openedClients != nil {
 			openedClients.Close()
@@ -235,6 +247,14 @@ func (st *serverState) apply(next api.Settings) error {
 		}
 		key = loaded
 	}
+	if next.APISecret != st.cfg.APISecret {
+		loaded, _, err := api.LoadOrCreateSecret(next.APISecret)
+		if err != nil {
+			discard()
+			return err
+		}
+		secret = loaded
+	}
 	db := st.db
 	if openedDB != nil {
 		db = openedDB
@@ -243,7 +263,7 @@ func (st *serverState) apply(next api.Settings) error {
 	if openedClients != nil {
 		clients = openedClients
 	}
-	handler, err := newHandler(next, db, clients, key)
+	handler, err := newHandler(next, db, clients, key, secret)
 	if err != nil {
 		discard()
 		return err
@@ -289,6 +309,7 @@ func (st *serverState) apply(next api.Settings) error {
 	}
 	oldListen := st.cfg.Listen
 	st.key = key
+	st.secret = secret
 	st.cfg = next
 	if fresh != nil {
 		old := st.ln
@@ -318,7 +339,7 @@ func (st *serverState) serveListener(ln net.Listener) {
 	}()
 }
 
-func newHandler(cfg api.Settings, db *store.Reader, clients *oauth.Clients, key *rsa.PrivateKey) (http.Handler, error) {
+func newHandler(cfg api.Settings, db *store.Reader, clients *oauth.Clients, key *rsa.PrivateKey, secret []byte) (http.Handler, error) {
 	provider, err := oauth.New(oauth.Config{
 		BaseURL:  cfg.BaseURL,
 		Clients:  clients,
@@ -328,7 +349,7 @@ func newHandler(cfg api.Settings, db *store.Reader, clients *oauth.Clients, key 
 	if err != nil {
 		return nil, err
 	}
-	srv, err := api.New(db, provider)
+	srv, err := api.New(db, provider, secret)
 	if err != nil {
 		return nil, err
 	}

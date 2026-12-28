@@ -183,6 +183,7 @@ func testState(t *testing.T) *serverState {
 		DB:         metrics,
 		ClientsDB:  filepath.Join(dir, "oauth.db"),
 		SigningKey: filepath.Join(dir, "oauth-signing.pem"),
+		APISecret:  filepath.Join(dir, "api-secret.key"),
 		TokenTTL:   time.Hour,
 	}
 	st, err := newState(cfg)
@@ -222,6 +223,7 @@ func TestNewStateErrors(t *testing.T) {
 		DB:         metrics,
 		ClientsDB:  filepath.Join(dir, "oauth.db"),
 		SigningKey: filepath.Join(dir, "key.pem"),
+		APISecret:  filepath.Join(dir, "api-secret.key"),
 		TokenTTL:   time.Hour,
 	}
 
@@ -244,6 +246,13 @@ func TestNewStateErrors(t *testing.T) {
 	c3.SigningKey = dir
 	if _, err := newState(c3); err == nil {
 		t.Fatal("newState accepted directory SigningKey")
+	}
+
+	// Unreadable APISecret (directory).
+	c3b := base
+	c3b.APISecret = dir
+	if _, err := newState(c3b); err == nil {
+		t.Fatal("newState accepted directory APISecret")
 	}
 
 	// Invalid TokenTTL fails newHandler.
@@ -317,6 +326,21 @@ func TestReloadSuccessSocketSwapKeySwapAndErrors(t *testing.T) {
 	badKey.SigningKey = dir
 	if err := st.apply(badKey); err == nil {
 		t.Fatal("apply accepted directory SigningKey")
+	}
+
+	badSecret := st.cfg
+	badSecret.APISecret = dir
+	if err := st.apply(badSecret); err == nil {
+		t.Fatal("apply accepted directory APISecret")
+	}
+
+	rotatedSecret := st.cfg
+	rotatedSecret.APISecret = filepath.Join(dir, "rotated-api-secret.key")
+	if err := st.apply(rotatedSecret); err != nil {
+		t.Fatalf("apply rotated APISecret failed: %v", err)
+	}
+	if _, err := os.Stat(rotatedSecret.APISecret); err != nil {
+		t.Fatalf("rotated api secret file not created: %v", err)
 	}
 
 	badTTL := st.cfg

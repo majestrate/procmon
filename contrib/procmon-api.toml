@@ -11,6 +11,7 @@ db = "/var/lib/procmon/metrics.db"
 # procmon-api -config /etc/procmon/api.toml client add procmon
 clients_db = "/var/lib/procmon/oauth.db"
 # signing_key defaults to oauth-signing.pem beside db.
+# api_secret defaults to api-secret.key beside db.
 token_ttl = "1h"
 
 debug = false

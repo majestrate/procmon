@@ -33,23 +33,30 @@ const (
 
 // Server is the HTTP API.
 type Server struct {
-	reader *store.Reader
-	oauth  *oauth.Provider
-	now    func() time.Time
+	reader  *store.Reader
+	oauth   *oauth.Provider
+	cursors *cursorCodec
+	now     func() time.Time
 }
 
-// New builds a server that issues and checks its own OAuth access tokens.
-func New(reader *store.Reader, provider *oauth.Provider) (*Server, error) {
+// New builds a server that issues and checks its own OAuth access tokens and
+// encrypts pagination cursors with secret using XChaCha20-Poly1305.
+func New(reader *store.Reader, provider *oauth.Provider, secret []byte) (*Server, error) {
 	if reader == nil {
 		return nil, fmt.Errorf("reader is nil")
 	}
 	if provider == nil {
 		return nil, fmt.Errorf("oauth provider is nil")
 	}
+	cursors, err := newCursorCodec(secret)
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
-		reader: reader,
-		oauth:  provider,
-		now:    time.Now,
+		reader:  reader,
+		oauth:   provider,
+		cursors: cursors,
+		now:     time.Now,
 	}, nil
 }
 
@@ -97,7 +104,8 @@ func bearerToken(r *http.Request) (string, error) {
 }
 
 func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
-	f, err := s.filter(r, true)
+	const endpoint = "/v1/syscall-stats"
+	f, err := s.filter(r, endpoint, true)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -113,12 +121,23 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 		SyscallName: f.syscall,
 		Since:       f.since,
 		Until:       f.until,
-		Limit:       f.limit,
+		Limit:       f.limit + 1,
+		Offset:      f.offset,
 	})
 	if err != nil {
 		slog.Error("syscall stats query", "err", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
 		return
+	}
+	var nextCursor string
+	if len(stats) > f.limit {
+		stats = stats[:f.limit]
+		nextCursor, err = s.cursors.encode(endpoint, f.offset+f.limit, f.limit)
+		if err != nil {
+			slog.Error("syscall stats cursor", "err", err)
+			writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
+			return
+		}
 	}
 	out := make([]statJSON, 0, len(stats))
 	for _, st := range stats {
@@ -140,11 +159,12 @@ func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
 			TotalNs:      st.TotalNs,
 		})
 	}
-	writeJSON(w, http.StatusOK, statsResponse{SyscallStats: out})
+	writeJSON(w, http.StatusOK, statsResponse{SyscallStats: out, NextCursor: nextCursor})
 }
 
 func (s *Server) serveProcesses(w http.ResponseWriter, r *http.Request) {
-	f, err := s.filter(r, true)
+	const endpoint = "/v1/processes"
+	f, err := s.filter(r, endpoint, true)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -159,12 +179,23 @@ func (s *Server) serveProcesses(w http.ResponseWriter, r *http.Request) {
 		CgroupPath: f.cgroupPath,
 		Since:      f.since,
 		Until:      f.until,
-		Limit:      f.limit,
+		Limit:      f.limit + 1,
+		Offset:     f.offset,
 	})
 	if err != nil {
 		slog.Error("processes query", "err", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
 		return
+	}
+	var nextCursor string
+	if len(procs) > f.limit {
+		procs = procs[:f.limit]
+		nextCursor, err = s.cursors.encode(endpoint, f.offset+f.limit, f.limit)
+		if err != nil {
+			slog.Error("processes cursor", "err", err)
+			writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
+			return
+		}
 	}
 	out := make([]processJSON, 0, len(procs))
 	for _, p := range procs {
@@ -187,11 +218,12 @@ func (s *Server) serveProcesses(w http.ResponseWriter, r *http.Request) {
 			LastSeen:     formatTime(p.LastSeen),
 		})
 	}
-	writeJSON(w, http.StatusOK, processesResponse{Processes: out})
+	writeJSON(w, http.StatusOK, processesResponse{Processes: out, NextCursor: nextCursor})
 }
 
 func (s *Server) serveUIDs(w http.ResponseWriter, r *http.Request) {
-	f, err := s.filter(r, false)
+	const endpoint = "/v1/uids"
+	f, err := s.filter(r, endpoint, false)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -200,12 +232,23 @@ func (s *Server) serveUIDs(w http.ResponseWriter, r *http.Request) {
 		Container: r.URL.Query().Get("container"),
 		Since:     f.since,
 		Until:     f.until,
-		Limit:     f.limit,
+		Limit:     f.limit + 1,
+		Offset:    f.offset,
 	})
 	if err != nil {
 		slog.Error("uids query", "err", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
 		return
+	}
+	var nextCursor string
+	if len(uids) > f.limit {
+		uids = uids[:f.limit]
+		nextCursor, err = s.cursors.encode(endpoint, f.offset+f.limit, f.limit)
+		if err != nil {
+			slog.Error("uids cursor", "err", err)
+			writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
+			return
+		}
 	}
 	out := make([]uidJSON, 0, len(uids))
 	for _, u := range uids {
@@ -222,20 +265,33 @@ func (s *Server) serveUIDs(w http.ResponseWriter, r *http.Request) {
 			LastSeen:     formatTime(u.LastSeen),
 		})
 	}
-	writeJSON(w, http.StatusOK, uidsResponse{UIDs: out})
+	writeJSON(w, http.StatusOK, uidsResponse{UIDs: out, NextCursor: nextCursor})
 }
 
 func (s *Server) serveForks(w http.ResponseWriter, r *http.Request) {
-	f, err := s.forkFilter(r)
+	const endpoint = "/v1/forks"
+	f, err := s.forkFilter(r, endpoint)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	limit := f.Limit
+	f.Limit = limit + 1
 	forks, err := s.reader.Forks(r.Context(), f)
 	if err != nil {
 		slog.Error("forks query", "err", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
 		return
+	}
+	var nextCursor string
+	if len(forks) > limit {
+		forks = forks[:limit]
+		nextCursor, err = s.cursors.encode(endpoint, f.Offset+limit, limit)
+		if err != nil {
+			slog.Error("forks cursor", "err", err)
+			writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
+			return
+		}
 	}
 	out := make([]forkJSON, 0, len(forks))
 	for _, fk := range forks {
@@ -257,7 +313,7 @@ func (s *Server) serveForks(w http.ResponseWriter, r *http.Request) {
 			LastSeen:           formatTime(fk.LastSeen),
 		})
 	}
-	writeJSON(w, http.StatusOK, forksResponse{Forks: out})
+	writeJSON(w, http.StatusOK, forksResponse{Forks: out, NextCursor: nextCursor})
 }
 
 func (s *Server) serveSyscalls(w http.ResponseWriter, r *http.Request) {
@@ -280,16 +336,27 @@ func (s *Server) serveArch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveFlushes(w http.ResponseWriter, r *http.Request) {
-	f, err := s.filter(r, false)
+	const endpoint = "/v1/flushes"
+	f, err := s.filter(r, endpoint, false)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	flushes, err := s.reader.Flushes(r.Context(), f.since, f.until, f.limit)
+	flushes, err := s.reader.FlushesPage(r.Context(), f.since, f.until, f.limit+1, f.offset)
 	if err != nil {
 		slog.Error("flushes query", "err", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
 		return
+	}
+	var nextCursor string
+	if len(flushes) > f.limit {
+		flushes = flushes[:f.limit]
+		nextCursor, err = s.cursors.encode(endpoint, f.offset+f.limit, f.limit)
+		if err != nil {
+			slog.Error("flushes cursor", "err", err)
+			writeOAuthError(w, http.StatusInternalServerError, "server_error", "query failed")
+			return
+		}
 	}
 	out := make([]flushJSON, 0, len(flushes))
 	for _, fl := range flushes {
@@ -304,7 +371,7 @@ func (s *Server) serveFlushes(w http.ResponseWriter, r *http.Request) {
 			Walks:          fl.Walks,
 		})
 	}
-	writeJSON(w, http.StatusOK, flushesResponse{Flushes: out})
+	writeJSON(w, http.StatusOK, flushesResponse{Flushes: out, NextCursor: nextCursor})
 }
 
 type queryFilter struct {
@@ -319,9 +386,10 @@ type queryFilter struct {
 	since      time.Time
 	until      time.Time
 	limit      int
+	offset     int
 }
 
-func (s *Server) filter(r *http.Request, withSeries bool) (queryFilter, error) {
+func (s *Server) filter(r *http.Request, endpoint string, withSeries bool) (queryFilter, error) {
 	q := r.URL.Query()
 	now := s.now()
 	since, err := parseBound(q.Get("since"), now)
@@ -336,14 +404,28 @@ func (s *Server) filter(r *http.Request, withSeries bool) (queryFilter, error) {
 		return queryFilter{}, fmt.Errorf("since is after until")
 	}
 	limit := defaultLimit
+	limitSet := false
 	if raw := q.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > maxLimit {
 			return queryFilter{}, fmt.Errorf("limit must be an integer from 1 to %d", maxLimit)
 		}
 		limit = n
+		limitSet = true
 	}
-	f := queryFilter{since: since, until: until, limit: limit}
+	offset := 0
+	if raw := q.Get("cursor"); raw != "" {
+		var pageSize int
+		offset, pageSize, err = s.cursors.decode(endpoint, raw)
+		if err != nil {
+			return queryFilter{}, err
+		}
+		if limitSet && limit != pageSize {
+			return queryFilter{}, fmt.Errorf("cursor page size does not match limit")
+		}
+		limit = pageSize
+	}
+	f := queryFilter{since: since, until: until, limit: limit, offset: offset}
 	if withSeries {
 		f.container = q.Get("container")
 		if raw := q.Get("pid"); raw != "" {
@@ -381,8 +463,8 @@ func (s *Server) filter(r *http.Request, withSeries bool) (queryFilter, error) {
 	return f, nil
 }
 
-func (s *Server) forkFilter(r *http.Request) (store.ForkFilter, error) {
-	base, err := s.filter(r, false)
+func (s *Server) forkFilter(r *http.Request, endpoint string) (store.ForkFilter, error) {
+	base, err := s.filter(r, endpoint, false)
 	if err != nil {
 		return store.ForkFilter{}, err
 	}
@@ -393,6 +475,7 @@ func (s *Server) forkFilter(r *http.Request) (store.ForkFilter, error) {
 		Since:     base.since,
 		Until:     base.until,
 		Limit:     base.limit,
+		Offset:    base.offset,
 	}
 	if raw := q.Get("parent_pid"); raw != "" {
 		v, err := parseU32(raw, "parent_pid")
@@ -449,6 +532,7 @@ func formatTime(t time.Time) string {
 
 type statsResponse struct {
 	SyscallStats []statJSON `json:"syscall_stats"`
+	NextCursor   string     `json:"next_cursor,omitempty"`
 }
 
 type statJSON struct {
@@ -470,7 +554,8 @@ type statJSON struct {
 }
 
 type processesResponse struct {
-	Processes []processJSON `json:"processes"`
+	Processes  []processJSON `json:"processes"`
+	NextCursor string        `json:"next_cursor,omitempty"`
 }
 
 type processJSON struct {
@@ -493,7 +578,8 @@ type processJSON struct {
 }
 
 type uidsResponse struct {
-	UIDs []uidJSON `json:"uids"`
+	UIDs       []uidJSON `json:"uids"`
+	NextCursor string    `json:"next_cursor,omitempty"`
 }
 
 type uidJSON struct {
@@ -510,7 +596,8 @@ type uidJSON struct {
 }
 
 type forksResponse struct {
-	Forks []forkJSON `json:"forks"`
+	Forks      []forkJSON `json:"forks"`
+	NextCursor string     `json:"next_cursor,omitempty"`
 }
 
 type forkJSON struct {
@@ -541,7 +628,8 @@ type syscallJSON struct {
 }
 
 type flushesResponse struct {
-	Flushes []flushJSON `json:"flushes"`
+	Flushes    []flushJSON `json:"flushes"`
+	NextCursor string      `json:"next_cursor,omitempty"`
 }
 
 type flushJSON struct {

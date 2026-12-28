@@ -79,7 +79,11 @@ func TestAPIIssuesItsOwnTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(rd, provider)
+	apiSecret, _, err := LoadOrCreateSecret(dir + "/api-secret.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(rd, provider, apiSecret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,8 +612,8 @@ func TestListenUnixOnly(t *testing.T) {
 }
 
 func TestServerErrorsFlushesAndQueryBounds(t *testing.T) {
-	if _, err := New(nil, nil); err == nil {
-		t.Fatal("New(nil, nil) succeeded")
+	if _, err := New(nil, nil, nil); err == nil {
+		t.Fatal("New(nil, nil, nil) succeeded")
 	}
 
 	frozen := time.Unix(1_800_000_000, 0).UTC()
@@ -633,8 +637,8 @@ func TestServerErrorsFlushesAndQueryBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(rd, nil); err == nil {
-		t.Fatal("New(rd, nil) succeeded")
+	if _, err := New(rd, nil, nil); err == nil {
+		t.Fatal("New(rd, nil, nil) succeeded")
 	}
 
 	key, _, err := oauth.LoadOrCreateKey(filepath.Join(dir, "key.pem"))
@@ -660,7 +664,14 @@ func TestServerErrorsFlushesAndQueryBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(rd, provider)
+	if _, err := New(rd, provider, []byte("short")); err == nil {
+		t.Fatal("New with short secret succeeded")
+	}
+	apiSecret, _, err := LoadOrCreateSecret(filepath.Join(dir, "api-secret.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(rd, provider, apiSecret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -780,5 +791,199 @@ func TestServerErrorsFlushesAndQueryBounds(t *testing.T) {
 	writeJSON(jRec, http.StatusOK, make(chan int))
 	if jRec.Code != http.StatusInternalServerError {
 		t.Fatalf("writeJSON error status = %d", jRec.Code)
+	}
+}
+
+func TestEncryptedPaginationCursors(t *testing.T) {
+	frozen := time.Unix(1_800_000_000, 0).UTC()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "metrics.db")
+	w, err := store.Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Write 3 flush windows with 3 distinct processes/uids/forks/syscalls.
+	for i := 0; i < 3; i++ {
+		end := frozen.Add(-time.Duration(2-i) * time.Minute)
+		pid := uint32(100 + i)
+		uid := uint32(1000 + i)
+		comm := "worker" + strconv.Itoa(i)
+		if err := w.Write(end.Add(-30*time.Second), end, []store.Sample{{
+			Container:   "web",
+			CgroupID:    7,
+			Pid:         pid,
+			Tid:         pid,
+			Ppid:        1,
+			Uid:         uid,
+			Comm:        comm,
+			SyscallNr:   uint32(i),
+			SyscallName: "sys" + strconv.Itoa(i),
+			Calls:       uint64(30 - i*5),
+		}}, store.FlushMeta{ContainerCount: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rd, err := store.OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+
+	key, _, err := oauth.LoadOrCreateKey(filepath.Join(dir, "oauth-signing.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiSecret, _, err := LoadOrCreateSecret(filepath.Join(dir, "api-secret.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := oauth.OpenClients(filepath.Join(dir, "oauth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clients.Close()
+	_, clientSecret, err := clients.Add("procmon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := oauth.New(oauth.Config{
+		BaseURL:  "https://procmon.example",
+		Clients:  clients,
+		Key:      key,
+		TokenTTL: time.Hour,
+		Now:      func() time.Time { return frozen },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(rd, provider, apiSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.WithNow(func() time.Time { return frozen })
+	h := srv.Handler()
+
+	// Get bearer token.
+	tReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader("grant_type=client_credentials"))
+	tReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tReq.SetBasicAuth("procmon", clientSecret)
+	tRec := httptest.NewRecorder()
+	h.ServeHTTP(tRec, tReq)
+	if tRec.Code != http.StatusOK {
+		t.Fatalf("token status = %d", tRec.Code)
+	}
+	var issued struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(tRec.Body.Bytes(), &issued); err != nil {
+		t.Fatal(err)
+	}
+	authedGet := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Paginate across all 5 list endpoints with limit=2 (expecting 2 items + next_cursor, then 1 item + no next_cursor).
+	endpoints := []struct {
+		path  string
+		field string
+	}{
+		{"/v1/syscall-stats", "syscall_stats"},
+		{"/v1/processes", "processes"},
+		{"/v1/uids", "uids"},
+		{"/v1/forks", "forks"},
+		{"/v1/flushes", "flushes"},
+	}
+	var statsCursor string
+	for _, ep := range endpoints {
+		// Page 1: limit=2
+		rec1 := authedGet(ep.path + "?limit=2")
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("%s page 1 status = %d body=%s", ep.path, rec1.Code, rec1.Body.String())
+		}
+		var page1 map[string]any
+		if err := json.Unmarshal(rec1.Body.Bytes(), &page1); err != nil {
+			t.Fatal(err)
+		}
+		items1 := page1[ep.field].([]any)
+		if len(items1) != 2 {
+			t.Fatalf("%s page 1 len = %d, want 2", ep.path, len(items1))
+		}
+		nextCursor, ok := page1["next_cursor"].(string)
+		if !ok || nextCursor == "" {
+			t.Fatalf("%s page 1 missing next_cursor", ep.path)
+		}
+		if ep.path == "/v1/syscall-stats" {
+			statsCursor = nextCursor
+		}
+
+		// Page 2 without repeating limit: inherits page_size from encrypted cursor.
+		rec2 := authedGet(ep.path + "?cursor=" + nextCursor)
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("%s page 2 status = %d body=%s", ep.path, rec2.Code, rec2.Body.String())
+		}
+		var page2 map[string]any
+		if err := json.Unmarshal(rec2.Body.Bytes(), &page2); err != nil {
+			t.Fatal(err)
+		}
+		items2 := page2[ep.field].([]any)
+		if len(items2) != 1 {
+			t.Fatalf("%s page 2 len = %d, want 1", ep.path, len(items2))
+		}
+		if _, hasNext := page2["next_cursor"]; hasNext {
+			t.Fatalf("%s final page unexpectedly has next_cursor", ep.path)
+		}
+
+		// Page 2 with matching explicit limit=2 also succeeds.
+		rec2Match := authedGet(ep.path + "?limit=2&cursor=" + nextCursor)
+		if rec2Match.Code != http.StatusOK {
+			t.Fatalf("%s page 2 matching limit status = %d", ep.path, rec2Match.Code)
+		}
+
+		// Page 2 with mismatched limit=1 is rejected.
+		rec2Mismatch := authedGet(ep.path + "?limit=1&cursor=" + nextCursor)
+		if rec2Mismatch.Code != http.StatusBadRequest {
+			t.Fatalf("%s page 2 mismatched limit status = %d, want 400", ep.path, rec2Mismatch.Code)
+		}
+	}
+
+	// Cross-endpoint cursor replay is rejected.
+	if rec := authedGet("/v1/processes?cursor=" + statsCursor); rec.Code != http.StatusBadRequest {
+		t.Fatalf("cross-endpoint cursor status = %d, want 400", rec.Code)
+	}
+	// Raw offset cursor is rejected.
+	if rec := authedGet("/v1/syscall-stats?cursor=2"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("raw cursor status = %d, want 400", rec.Code)
+	}
+
+	// OpenAPI exposes cursor query param and next_cursor response property on all 5 endpoints.
+	specRec := httptest.NewRecorder()
+	h.ServeHTTP(specRec, httptest.NewRequest(http.MethodGet, "/openapi.json", nil))
+	var doc map[string]any
+	if err := json.Unmarshal(specRec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	paths := doc["paths"].(map[string]any)
+	for _, ep := range endpoints {
+		op := paths[ep.path].(map[string]any)["get"].(map[string]any)
+		foundParam := false
+		for _, p := range op["parameters"].([]any) {
+			if p.(map[string]any)["name"] == "cursor" {
+				foundParam = true
+			}
+		}
+		if !foundParam {
+			t.Fatalf("openapi %s missing cursor parameter", ep.path)
+		}
+		props := op["responses"].(map[string]any)["200"].(map[string]any)["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)["properties"].(map[string]any)
+		if _, ok := props["next_cursor"]; !ok {
+			t.Fatalf("openapi %s missing next_cursor property", ep.path)
+		}
 	}
 }

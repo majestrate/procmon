@@ -33,7 +33,7 @@ debug = true
 	if cfg.DB != "/var/lib/procmon/metrics.db" || cfg.ClientsDB != "/var/lib/procmon/oauth.db" {
 		t.Fatalf("defaults = %+v", cfg)
 	}
-	if cfg.SigningKey != "/var/lib/procmon/oauth-signing.pem" {
+	if cfg.SigningKey != "/var/lib/procmon/oauth-signing.pem" || cfg.APISecret != "/var/lib/procmon/api-secret.key" {
 		t.Fatalf("key paths = %+v", cfg)
 	}
 	if cfg.TokenTTL != 30*time.Minute || !cfg.Debug || cfg.ListenGroup != "www-data" {
@@ -110,6 +110,7 @@ listen_mode = "0600"
 db = "/tmp/m.db"
 clients_db = "/tmp/c.db"
 signing_key = "/tmp/k.pem"
+api_secret = "/tmp/api.key"
 token_ttl = "2h"
 `
 	if err := os.WriteFile(fullPath, []byte(full), 0o644); err != nil {
@@ -119,7 +120,7 @@ token_ttl = "2h"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen != "/tmp/procmon.sock" || cfg.ListenMode != 0o600 || cfg.DB != "/tmp/m.db" || cfg.ClientsDB != "/tmp/c.db" || cfg.SigningKey != "/tmp/k.pem" || cfg.TokenTTL != 2*time.Hour {
+	if cfg.Listen != "/tmp/procmon.sock" || cfg.ListenMode != 0o600 || cfg.DB != "/tmp/m.db" || cfg.ClientsDB != "/tmp/c.db" || cfg.SigningKey != "/tmp/k.pem" || cfg.APISecret != "/tmp/api.key" || cfg.TokenTTL != 2*time.Hour {
 		t.Fatalf("explicit cfg = %+v", cfg)
 	}
 }

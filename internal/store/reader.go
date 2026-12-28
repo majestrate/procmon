@@ -23,6 +23,7 @@ type Reader struct {
 
 // StatsFilter selects syscall_stats rows. Zero times are unbounded.
 // A nil Pid, Tid, Ppid, or Uid does not filter. Limit must be positive.
+// Offset must be non-negative.
 type StatsFilter struct {
 	Container   string
 	Pid         *uint32
@@ -35,6 +36,7 @@ type StatsFilter struct {
 	Since       time.Time
 	Until       time.Time
 	Limit       int
+	Offset      int
 }
 
 // SyscallStat is syscall_stats summed across flush windows.
@@ -62,6 +64,7 @@ type SyscallStat struct {
 
 // ProcessFilter selects rolled-up process rows. Zero times are unbounded.
 // A nil Pid, Tid, Ppid, or Uid does not filter. Limit must be positive.
+// Offset must be non-negative.
 type ProcessFilter struct {
 	Container  string
 	Pid        *uint32
@@ -73,6 +76,7 @@ type ProcessFilter struct {
 	Since      time.Time
 	Until      time.Time
 	Limit      int
+	Offset     int
 }
 
 // Process is one rolled-up process summary across flush windows and threads.
@@ -98,12 +102,13 @@ type Process struct {
 }
 
 // UIDFilter selects distinct user ids observed in [Since, Until).
-// Zero times are unbounded. Limit must be positive.
+// Zero times are unbounded. Limit must be positive and Offset non-negative.
 type UIDFilter struct {
 	Container string
 	Since     time.Time
 	Until     time.Time
 	Limit     int
+	Offset    int
 }
 
 // ContainerUID is one distinct host user id observed inside a container.
@@ -122,7 +127,8 @@ type ContainerUID struct {
 }
 
 // ForkFilter selects process_forks view rows. Zero times are unbounded.
-// A nil ParentPid, ChildPid, or Uid does not filter. Limit must be positive.
+// A nil ParentPid, ChildPid, or Uid does not filter. Limit must be positive
+// and Offset non-negative.
 type ForkFilter struct {
 	Container string
 	ParentPid *uint32
@@ -132,6 +138,7 @@ type ForkFilter struct {
 	Since     time.Time
 	Until     time.Time
 	Limit     int
+	Offset    int
 }
 
 // ProcessFork is one row from the process_forks view.
@@ -227,6 +234,9 @@ func (r *Reader) SyscallStats(ctx context.Context, f StatsFilter) ([]SyscallStat
 	if f.Limit < 1 {
 		return nil, fmt.Errorf("limit must be positive")
 	}
+	if f.Offset < 0 {
+		return nil, fmt.Errorf("offset must not be negative")
+	}
 	lo, hi, ok := windowBounds(f.Since, f.Until)
 	if !ok {
 		return []SyscallStat{}, nil
@@ -295,6 +305,9 @@ func (r *Reader) Processes(ctx context.Context, f ProcessFilter) ([]Process, err
 	if f.Limit < 1 {
 		return nil, fmt.Errorf("limit must be positive")
 	}
+	if f.Offset < 0 {
+		return nil, fmt.Errorf("offset must not be negative")
+	}
 	lo, hi, ok := windowBounds(f.Since, f.Until)
 	if !ok {
 		return []Process{}, nil
@@ -358,15 +371,18 @@ func (r *Reader) UIDs(ctx context.Context, f UIDFilter) ([]ContainerUID, error) 
 	if f.Limit < 1 {
 		return nil, fmt.Errorf("limit must be positive")
 	}
+	if f.Offset < 0 {
+		return nil, fmt.Errorf("offset must not be negative")
+	}
 	lo, hi, ok := windowBounds(f.Since, f.Until)
 	if !ok {
 		return []ContainerUID{}, nil
 	}
 	queryName := "uids"
-	args := []any{lo, hi, f.Limit}
+	args := []any{lo, hi, f.Limit, f.Offset}
 	if f.Container != "" {
 		queryName = "uids_by_container"
-		args = []any{f.Container, lo, hi, f.Limit}
+		args = []any{f.Container, lo, hi, f.Limit, f.Offset}
 	}
 	stmt, err := r.stmts.Get(queryName)
 	if err != nil {
@@ -414,6 +430,9 @@ func (r *Reader) UIDs(ctx context.Context, f UIDFilter) ([]ContainerUID, error) 
 func (r *Reader) Forks(ctx context.Context, f ForkFilter) ([]ProcessFork, error) {
 	if f.Limit < 1 {
 		return nil, fmt.Errorf("limit must be positive")
+	}
+	if f.Offset < 0 {
+		return nil, fmt.Errorf("offset must not be negative")
 	}
 	lo, hi, ok := windowBounds(f.Since, f.Until)
 	if !ok {
@@ -481,8 +500,17 @@ func (r *Reader) Forks(ctx context.Context, f ForkFilter) ([]ProcessFork, error)
 
 // Flushes returns collector_flushes rows with window_end in [Since, Until).
 func (r *Reader) Flushes(ctx context.Context, since, until time.Time, limit int) ([]Flush, error) {
+	return r.FlushesPage(ctx, since, until, limit, 0)
+}
+
+// FlushesPage returns collector_flushes rows with window_end in [Since, Until),
+// skipping offset rows.
+func (r *Reader) FlushesPage(ctx context.Context, since, until time.Time, limit, offset int) ([]Flush, error) {
 	if limit < 1 {
 		return nil, fmt.Errorf("limit must be positive")
+	}
+	if offset < 0 {
+		return nil, fmt.Errorf("offset must not be negative")
 	}
 	lo, hi, ok := windowBounds(since, until)
 	if !ok {
@@ -492,7 +520,7 @@ func (r *Reader) Flushes(ctx context.Context, since, until time.Time, limit int)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := stmt.QueryContext(ctx, lo, hi, limit)
+	rows, err := stmt.QueryContext(ctx, lo, hi, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -593,6 +621,7 @@ func statsQuery(f StatsFilter, lo, hi int64) (string, []any) {
 			cgOn, cgPath,
 			lo, hi,
 			f.Limit,
+			f.Offset,
 		}
 	}
 	if f.Container != "" {
@@ -606,6 +635,7 @@ func statsQuery(f StatsFilter, lo, hi int64) (string, []any) {
 			cgOn, cgPath,
 			lo, hi,
 			f.Limit,
+			f.Offset,
 		}
 	}
 	nameOn, name := 0, ""
@@ -622,6 +652,7 @@ func statsQuery(f StatsFilter, lo, hi int64) (string, []any) {
 		nameOn, name,
 		lo, hi,
 		f.Limit,
+		f.Offset,
 	}
 }
 
@@ -661,6 +692,7 @@ func processQuery(f ProcessFilter, lo, hi int64) (string, []any) {
 			cgOn, cgPath,
 			lo, hi,
 			f.Limit,
+			f.Offset,
 		}
 	}
 	return "processes", []any{
@@ -672,6 +704,7 @@ func processQuery(f ProcessFilter, lo, hi int64) (string, []any) {
 		cgOn, cgPath,
 		lo, hi,
 		f.Limit,
+		f.Offset,
 	}
 }
 
@@ -701,6 +734,7 @@ func forkQuery(f ForkFilter, lo, hi int64) (string, []any) {
 			commOn, comm,
 			lo, hi,
 			f.Limit,
+			f.Offset,
 		}
 	}
 	return "forks", []any{
@@ -710,5 +744,6 @@ func forkQuery(f ForkFilter, lo, hi int64) (string, []any) {
 		commOn, comm,
 		lo, hi,
 		f.Limit,
+		f.Offset,
 	}
 }

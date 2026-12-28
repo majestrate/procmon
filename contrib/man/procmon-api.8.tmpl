@@ -51,8 +51,9 @@ The secret is printed once, when the client is added.
 The database keeps an Argon2i hash of it.
 An empty client database rejects every token request until a client is added.
 Removing a client rejects that client's outstanding tokens.
-On first start the process writes an RSA signing key beside the metrics
-database, mode 0600.
+On first start the process writes an RSA signing key and a 32-byte API
+secret (used to encrypt pagination cursors with XChaCha20-Poly1305)
+beside the metrics database, mode 0600.
 .SH OPTIONS
 .TP
 .BI \-config \ path
@@ -126,6 +127,14 @@ in the same directory as
 RSA signing key path.
 The default is
 .B oauth-signing.pem
+in the same directory as
+.BR db .
+.TP
+.B api_secret
+32-byte API secret file (raw bytes or 64 hex characters) used to encrypt
+pagination cursors with XChaCha20-Poly1305.
+The default is
+.B api-secret.key
 in the same directory as
 .BR db .
 .TP
@@ -222,6 +231,11 @@ is exclusive.
 matches the last hour.
 .B limit
 is from 1 to 10000 and defaults to 1000.
+List endpoints return an opaque encrypted
+.B next_cursor
+when more rows are available; pass it back as the
+.B cursor
+query parameter to fetch the next page (carrying the page size).
 .B syscall-stats
 also accepts
 .BR container ,
@@ -320,6 +334,9 @@ OAuth client database.
 .TP
 .I /var/lib/procmon/oauth-signing.pem
 RSA signing key.
+.TP
+.I /var/lib/procmon/api-secret.key
+API secret used to encrypt pagination cursors.
 .SH SEE ALSO
 .BR procmon-api (1),
 .BR procmon (8),

@@ -37,7 +37,7 @@ FROM (
       AND s.window_end <= ?
     GROUP BY s.container, s.cgroup_id, c.ppid, c.pid, c.uid, c.comm, COALESCE(c.cgroup_path, '')
     ORDER BY last_seen DESC, s.container, s.cgroup_id, c.ppid, c.pid, c.uid, c.comm, COALESCE(c.cgroup_path, '')
-    LIMIT ?
+    LIMIT ? OFFSET ?
 ) AS r
 LEFT JOIN pid_comm AS p ON p.id = (
     SELECT pm.id

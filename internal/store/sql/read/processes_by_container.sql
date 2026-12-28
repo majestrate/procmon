@@ -21,7 +21,7 @@ FROM (
       AND s.window_end <= ?
     GROUP BY s.container, s.cgroup_id, p.pid, p.ppid, p.uid, p.comm, COALESCE(p.cgroup_path, '')
     ORDER BY calls DESC, s.container, s.cgroup_id, p.pid, p.ppid, p.uid, p.comm, COALESCE(p.cgroup_path, '')
-    LIMIT ?
+    LIMIT ? OFFSET ?
 ) AS r
 LEFT JOIN container_users AS u ON u.container = r.container AND u.uid = r.uid
 ORDER BY r.calls DESC, r.container, r.cgroup_id, r.pid, r.ppid, r.uid, r.comm, r.cgroup_path

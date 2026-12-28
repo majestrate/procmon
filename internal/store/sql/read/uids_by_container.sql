@@ -12,7 +12,7 @@ FROM (
       AND s.window_end <= ?
     GROUP BY s.container, s.cgroup_id, p.uid
     ORDER BY s.container, s.cgroup_id, p.uid
-    LIMIT ?
+    LIMIT ? OFFSET ?
 ) AS r
 LEFT JOIN container_users AS u ON u.container = r.container AND u.uid = r.uid
 ORDER BY r.container, r.cgroup_id, r.uid

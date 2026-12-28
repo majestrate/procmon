@@ -483,46 +483,46 @@ func TestWindowRangeUsesIndex(t *testing.T) {
 	}
 
 	assertSearch(t, r, "sql/read/flushes.sql",
-		[]any{int64(0), int64(9), 10},
+		[]any{int64(0), int64(9), 10, 0},
 		"SEARCH collector_flushes USING INDEX idx_collector_flushes_window_end")
 	assertSearch(t, r, "sql/read/syscall_stats.sql",
-		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", 0, "", int64(0), int64(9), 10},
+		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", 0, "", int64(0), int64(9), 10, 0},
 		"SEARCH s USING INDEX idx_syscall_stats_window_end",
 		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/syscall_stats_by_container.sql",
-		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
+		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10, 0},
 		"SEARCH s USING INDEX idx_syscall_stats_container_window",
 		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/syscall_stats_by_container_syscall.sql",
-		[]any{"web", "read", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
+		[]any{"web", "read", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10, 0},
 		"SEARCH s USING INDEX idx_syscall_stats_container",
 		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/forks.sql",
-		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
+		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10, 0},
 		"SEARCH s USING INDEX idx_syscall_stats_window_end",
 		"SEARCH pm USING COVERING INDEX idx_pid_comm_pid",
 		"SEARCH pu USING PRIMARY KEY",
 		"SEARCH cu USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/forks_by_container.sql",
-		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10},
+		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, "", int64(0), int64(9), 10, 0},
 		"SEARCH s USING INDEX idx_syscall_stats_container_window",
 		"SEARCH pm USING COVERING INDEX idx_pid_comm_pid",
 		"SEARCH pu USING PRIMARY KEY",
 		"SEARCH cu USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/processes.sql",
-		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
+		[]any{0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10, 0},
 		"SEARCH s USING INDEX idx_syscall_stats_window_end",
 		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/processes_by_container.sql",
-		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10},
+		[]any{"web", 0, int64(0), 0, int64(0), 0, int64(0), 0, int64(0), 0, "", 0, "", int64(0), int64(9), 10, 0},
 		"SEARCH s USING INDEX idx_syscall_stats_container_window",
 		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/uids.sql",
-		[]any{int64(0), int64(9), 10},
+		[]any{int64(0), int64(9), 10, 0},
 		"SEARCH s USING INDEX idx_syscall_stats_window_end",
 		"SEARCH u USING PRIMARY KEY")
 	assertSearch(t, r, "sql/read/uids_by_container.sql",
-		[]any{"web", int64(0), int64(9), 10},
+		[]any{"web", int64(0), int64(9), 10, 0},
 		"SEARCH s USING INDEX idx_syscall_stats_container_window",
 		"SEARCH u USING PRIMARY KEY")
 	assertQueryPlan(t, r,
@@ -1024,5 +1024,75 @@ func TestReaderRejectsOutOfRangeDBValues(t *testing.T) {
 	}
 	if _, err := r.Forks(ctx, ForkFilter{Limit: 10}); err == nil {
 		t.Fatal("Forks accepted negative parent_pid")
+	}
+}
+
+func TestReaderPaginationOffsets(t *testing.T) {
+	path := t.TempDir() + "/page.db"
+	w, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Unix(1_700_000_000, 0).UTC()
+	for i := 0; i < 3; i++ {
+		end := base.Add(time.Duration(i+1) * time.Minute)
+		pid := uint32(10 + i)
+		uid := uint32(100 + i)
+		if err := w.Write(end.Add(-30*time.Second), end, []Sample{{
+			Container:   "c1",
+			CgroupID:    1,
+			Pid:         pid,
+			Tid:         pid,
+			Ppid:        1,
+			Uid:         uid,
+			Comm:        "app",
+			SyscallNr:   uint32(i),
+			SyscallName: "s" + string(rune('a'+i)),
+			Calls:       uint64(30 - i*5),
+		}}, FlushMeta{ContainerCount: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := context.Background()
+
+	if stats, err := r.SyscallStats(ctx, StatsFilter{Limit: 2, Offset: 1}); err != nil || len(stats) != 2 || stats[0].SyscallName != "sb" {
+		t.Fatalf("SyscallStats offset = %+v, %v", stats, err)
+	}
+	if procs, err := r.Processes(ctx, ProcessFilter{Limit: 2, Offset: 2}); err != nil || len(procs) != 1 || *procs[0].Pid != 12 {
+		t.Fatalf("Processes offset = %+v, %v", procs, err)
+	}
+	if uids, err := r.UIDs(ctx, UIDFilter{Limit: 1, Offset: 1}); err != nil || len(uids) != 1 || uids[0].Uid != 101 {
+		t.Fatalf("UIDs offset = %+v, %v", uids, err)
+	}
+	if forks, err := r.Forks(ctx, ForkFilter{Limit: 2, Offset: 1}); err != nil || len(forks) != 2 {
+		t.Fatalf("Forks offset = %+v, %v", forks, err)
+	}
+	if flushes, err := r.FlushesPage(ctx, time.Time{}, time.Time{}, 2, 1); err != nil || len(flushes) != 2 {
+		t.Fatalf("FlushesPage offset = %+v, %v", flushes, err)
+	}
+
+	// Negative offsets are rejected.
+	if _, err := r.SyscallStats(ctx, StatsFilter{Limit: 1, Offset: -1}); err == nil {
+		t.Fatal("SyscallStats accepted negative offset")
+	}
+	if _, err := r.Processes(ctx, ProcessFilter{Limit: 1, Offset: -1}); err == nil {
+		t.Fatal("Processes accepted negative offset")
+	}
+	if _, err := r.UIDs(ctx, UIDFilter{Limit: 1, Offset: -1}); err == nil {
+		t.Fatal("UIDs accepted negative offset")
+	}
+	if _, err := r.Forks(ctx, ForkFilter{Limit: 1, Offset: -1}); err == nil {
+		t.Fatal("Forks accepted negative offset")
+	}
+	if _, err := r.FlushesPage(ctx, time.Time{}, time.Time{}, 1, -1); err == nil {
+		t.Fatal("FlushesPage accepted negative offset")
 	}
 }

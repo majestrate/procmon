@@ -36,6 +36,7 @@ func TestSIGTERMStopsArgonCache(t *testing.T) {
 		DB:         metrics,
 		ClientsDB:  filepath.Join(dir, "oauth.db"),
 		SigningKey: filepath.Join(dir, "oauth-signing.pem"),
+		APISecret:  filepath.Join(dir, "api-secret.key"),
 		TokenTTL:   time.Hour,
 	}
 	errCh := make(chan error, 1)

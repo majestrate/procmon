@@ -14,6 +14,11 @@ func (s *Server) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) openAPIDoc() map[string]any {
 	bearer := []any{map[string]any{"oauth2": []any{}}}
+	cursorParam := param("cursor", "query", "opaque encrypted pagination cursor returned as next_cursor by a previous page", false)
+	nextCursorProp := map[string]any{
+		"type":        "string",
+		"description": "opaque encrypted cursor for the next page; omitted when there are no more results",
+	}
 	statsParams := []any{
 		param("container", "query", "LXC payload name", false),
 		paramType("pid", "query", "integer", "process id (thread group id)", false),
@@ -26,6 +31,7 @@ func (s *Server) openAPIDoc() map[string]any {
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
 		paramType("limit", "query", "integer", "maximum rows, from 1 to 10000. Default 1000.", false),
+		cursorParam,
 	}
 	processParams := []any{
 		param("container", "query", "LXC payload name", false),
@@ -38,12 +44,14 @@ func (s *Server) openAPIDoc() map[string]any {
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
 		paramType("limit", "query", "integer", "maximum rows, from 1 to 10000. Default 1000.", false),
+		cursorParam,
 	}
 	uidParams := []any{
 		param("container", "query", "LXC payload name", false),
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
 		paramType("limit", "query", "integer", "maximum rows, from 1 to 10000. Default 1000.", false),
+		cursorParam,
 	}
 	forkParams := []any{
 		param("container", "query", "LXC payload name", false),
@@ -54,11 +62,13 @@ func (s *Server) openAPIDoc() map[string]any {
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
 		paramType("limit", "query", "integer", "maximum rows, from 1 to 10000. Default 1000.", false),
+		cursorParam,
 	}
 	flushParams := []any{
 		param("since", "query", "RFC3339 timestamp, or a duration such as 1h meaning now minus that duration. Inclusive on window_end.", false),
 		param("until", "query", "RFC3339 timestamp, or a duration such as 5m meaning now minus that duration. Exclusive on window_end.", false),
 		paramType("limit", "query", "integer", "maximum rows, from 1 to 10000. Default 1000.", false),
+		cursorParam,
 	}
 	paths := map[string]any{
 		s.oauth.Path("/openapi.json"): map[string]any{
@@ -81,6 +91,7 @@ func (s *Server) openAPIDoc() map[string]any {
 								"type":  "array",
 								"items": map[string]any{"$ref": "#/components/schemas/SyscallStat"},
 							},
+							"next_cursor": nextCursorProp,
 						},
 						"required": []string{"syscall_stats"},
 					},
@@ -97,6 +108,7 @@ func (s *Server) openAPIDoc() map[string]any {
 								"type":  "array",
 								"items": map[string]any{"$ref": "#/components/schemas/Process"},
 							},
+							"next_cursor": nextCursorProp,
 						},
 						"required": []string{"processes"},
 					},
@@ -113,6 +125,7 @@ func (s *Server) openAPIDoc() map[string]any {
 								"type":  "array",
 								"items": map[string]any{"$ref": "#/components/schemas/ContainerUID"},
 							},
+							"next_cursor": nextCursorProp,
 						},
 						"required": []string{"uids"},
 					},
@@ -129,6 +142,7 @@ func (s *Server) openAPIDoc() map[string]any {
 								"type":  "array",
 								"items": map[string]any{"$ref": "#/components/schemas/ProcessFork"},
 							},
+							"next_cursor": nextCursorProp,
 						},
 						"required": []string{"forks"},
 					},
@@ -168,6 +182,7 @@ func (s *Server) openAPIDoc() map[string]any {
 								"type":  "array",
 								"items": map[string]any{"$ref": "#/components/schemas/Flush"},
 							},
+							"next_cursor": nextCursorProp,
 						},
 						"required": []string{"flushes"},
 					},
