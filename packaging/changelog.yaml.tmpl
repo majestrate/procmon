@@ -16,6 +16,7 @@
     - note: "Fix procmon-api SIGHUP reload use-after-close via refcounted handler generations, stop argon cache after HTTP shutdown, harden unix socket creation and stale-socket checks, preserve socket owner when clearing listen_group, tighten OpenAPI schemas/responses, and harden OAuth signing key creation, oauth.db permissions, base_url validation, and bounded sliding argon2 cache."
     - note: "Fix eBPF drop/inflight accounting in trace_enter and align bpf2go to v0.22.0."
     - note: "Close gzip writer before syncing man pages, check output file close errors in cmd/build, switch procmon.service to Type=notify with READY=1, run systemd-tmpfiles before starting procmon.target in postinst, and sync copyright and man page docs."
+    - note: "Preserve /run/procmon across procmon-api.service stop/restart with RuntimeDirectoryPreserve=yes so LXC directory bind mounts keep the same inode."
 - semver: "0.5.0-1"
   date: "2026-12-23T21:01:34Z"
   packager: "Jeff Becker <jeff@lokinet.io>"

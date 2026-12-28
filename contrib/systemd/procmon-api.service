@@ -33,6 +33,9 @@ User=root
 Group=root
 RuntimeDirectory=procmon
 RuntimeDirectoryMode=0755
+# Keep /run/procmon across stop/restart so bind mounts of the directory into
+# LXC containers stay attached to the same directory inode.
+RuntimeDirectoryPreserve=yes
 StateDirectory=procmon
 StateDirectoryMode=0750
 UMask=0027
