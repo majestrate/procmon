@@ -1,7 +1,7 @@
-# Checkout, Go, and the eBPF toolchain. Each pipeline calls this and
-# passes the commands to run once that setup is finished.
-# The job runs on the x86_64 runner and the aarch64 runner. Go calls
-# the aarch64 machine arm64. Debian package names use amd64 and arm64.
+# Checkout, Go, and the eBPF toolchain on the default ubuntu-24.04 runner.
+# Because monitor_bpfel.o is shared across little-endian targets and procmon
+# builds with CGO_ENABLED=0, all supported architectures (amd64, arm64,
+# riscv64) are cross-compiled in a single job.
 
 name: Setup
 
@@ -13,7 +13,7 @@ on:
         required: true
         type: string
       artifact:
-        description: Upload dist/*.deb under this artifact name. Empty skips the upload.
+        description: Upload per-arch dist/*_<arch>.deb artifacts under <artifact>-<arch>. Empty skips upload.
         required: false
         type: string
         default: ""
@@ -25,16 +25,8 @@ on:
 
 jobs:
   run:
-    name: ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
+    name: ubuntu-24.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -55,30 +47,39 @@ jobs:
           CI_RUN: ${{ inputs.run }}
         run: bash -eo pipefail -c "$CI_RUN"
 
-      - name: Upload package
+      - name: Upload amd64 package
         if: inputs.artifact != ''
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.artifact }}-${{ matrix.arch }}
-          path: dist/*.deb
+          name: ${{ inputs.artifact }}-amd64
+          path: dist/*_amd64.deb
           if-no-files-found: error
 
-      - name: Attach package to the release
+      - name: Upload arm64 package
+        if: inputs.artifact != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-arm64
+          path: dist/*_arm64.deb
+          if-no-files-found: error
+
+      - name: Upload riscv64 package
+        if: inputs.artifact != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-riscv64
+          path: dist/*_riscv64.deb
+          if-no-files-found: error
+
+      - name: Attach packages to the release
         if: inputs.release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="Debian package built from ${GITHUB_SHA}."
-          for attempt in 1 2 3 4 5; do
-            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-              break
-            fi
-            if gh release create "$GITHUB_REF_NAME" \
+          notes="Debian packages built from ${GITHUB_SHA}."
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" \
               --title "$GITHUB_REF_NAME" \
-              --notes "$notes"; then
-              break
-            fi
-            sleep "$attempt"
-          done
-          gh release view "$GITHUB_REF_NAME" >/dev/null
+              --notes "$notes"
+          fi
           gh release upload "$GITHUB_REF_NAME" dist/*.deb --clobber

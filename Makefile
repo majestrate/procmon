@@ -1,11 +1,12 @@
 # Debian Trixie build dependencies: golang-go clang llvm libbpf-dev linux-libc-dev
-# Runtime: x86-64 or aarch64, cgroup v2, CAP_BPF, CAP_PERFMON.
-# Go and Debian call the aarch64 machine arm64. The package architecture follows
-# this machine. CI builds once on an x86_64 runner and once on an aarch64 runner.
+# Runtime: x86-64, aarch64, or riscv64, cgroup v2, CAP_BPF, CAP_PERFMON.
+# Go and Debian call the aarch64 machine arm64. GOARCH selects the target
+# architecture (defaults to the host GOHOSTARCH). CI cross-compiles amd64,
+# arm64, and riscv64 on the default ubuntu-24.04 runner.
 #
 # make generate builds the shared little-endian eBPF object (monitor_bpfel.o).
-# go run ./cmd/build builds the binaries, renders the man pages, and
-# writes the Debian package.
+# make build builds the host cmd/build tool, compiles the binaries for GOARCH,
+# renders the man pages, and writes the Debian package.
 # VERSION, when set, replaces internal/version.Version for that build.
 # RELEASE, when set, replaces cmd/build's Release (Debian revision) for that build.
 # Otherwise the revision is read from .release. make bump builds, then increments it.
@@ -13,8 +14,9 @@
 # Tag builds set RELEASE from GITHUB_RUN_ATTEMPT.
 
 GOOS := linux
-GOARCH ?= $(shell go env GOARCH)
-export GOOS GOARCH
+HOST_GOARCH := $(shell go env GOHOSTARCH)
+GOARCH ?= $(HOST_GOARCH)
+export GOOS
 export CGO_ENABLED := 0
 
 PREFIX ?= /usr
@@ -27,12 +29,12 @@ MAN7DIR ?= $(PREFIX)/share/man/man7
 SYSCONFDIR ?= /etc
 TMPFILESDIR ?= $(PREFIX)/lib/tmpfiles.d
 
-.PHONY: all generate build bump test install deb clean
+.PHONY: all generate build-tool build bump test install deb clean
 
 all: build
 
 generate:
-	go generate ./internal/bpf/
+	GOARCH=$(HOST_GOARCH) go generate ./internal/bpf/
 
 RELEASE_OVERRIDE := $(RELEASE)
 ifndef RELEASE
@@ -47,8 +49,11 @@ ifdef VERSION
 BUILD_LDFLAGS := -X github.com/majestrate/procmon/internal/version.Version=$(VERSION) $(BUILD_LDFLAGS)
 endif
 
-build: generate
-	go run -ldflags "$(BUILD_LDFLAGS)" ./cmd/build
+build-tool:
+	GOARCH=$(HOST_GOARCH) go build -ldflags "$(BUILD_LDFLAGS)" -o bin/build ./cmd/build
+
+build: generate build-tool
+	GOARCH=$(GOARCH) ./bin/build
 
 bump: build
 ifeq ($(RELEASE_OVERRIDE),)
@@ -61,7 +66,7 @@ test: generate
 	go test ./...
 
 clean:
-	rm -fv internal/bpf/monitor_bpfel.o
+	rm -fv internal/bpf/monitor_bpfel.o bin/build
 	go clean ./...
 
 install: build

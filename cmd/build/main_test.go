@@ -225,6 +225,13 @@ func TestTargetForAndToolchainEnv(t *testing.T) {
 		t.Fatal("targetFor(ppc64le) succeeded")
 	}
 
+	t.Setenv("GOARCH", "riscv64")
+	ct, err := currentTarget()
+	if err != nil || ct.goarch != "riscv64" || ct.debArch != "riscv64" {
+		t.Fatalf("currentTarget() with GOARCH=riscv64 = %+v, %v", ct, err)
+	}
+	t.Setenv("GOARCH", "")
+
 	t.Setenv("CGO_ENABLED", "1")
 	t.Setenv("GOOS", "darwin")
 	env, err := toolchainEnv()

@@ -41,4 +41,7 @@ jobs:
           echo "could not determine the current branch name" >&2
           exit 1
         fi
-        make build VERSION="${base}-${branch}.g${hash}" RELEASE="$GITHUB_RUN_NUMBER"
+        make generate build-tool VERSION="${base}-${branch}.g${hash}" RELEASE="$GITHUB_RUN_NUMBER"
+        for arch in amd64 arm64 riscv64; do
+          GOARCH="$arch" ./bin/build
+        done

@@ -23,6 +23,10 @@ jobs:
     needs: unit-tests
     uses: ./.github/workflows/setup.yml
     with:
-      run: make build RELEASE="$GITHUB_RUN_ATTEMPT"
+      run: |
+        make generate build-tool RELEASE="$GITHUB_RUN_ATTEMPT"
+        for arch in amd64 arm64 riscv64; do
+          GOARCH="$arch" ./bin/build
+        done
       artifact: deb
       release: true

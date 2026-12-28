@@ -57,7 +57,11 @@ type buildTarget struct {
 }
 
 func currentTarget() (buildTarget, error) {
-	return targetFor(runtime.GOARCH)
+	goarch := os.Getenv("GOARCH")
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
+	return targetFor(goarch)
 }
 
 func targetFor(goarch string) (buildTarget, error) {
